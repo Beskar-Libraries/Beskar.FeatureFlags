@@ -11,6 +11,7 @@
       <File Path="global.json" />
       <File Path="LICENSE.md" />
       <File Path="NuGet.Config" />
+      <File Path="README.md" />
       <File Path="SECURITY.md" />
    </Folder>
    <Folder Name="/Core/">
