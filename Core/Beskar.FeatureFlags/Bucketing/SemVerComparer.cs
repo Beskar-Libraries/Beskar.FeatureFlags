@@ -56,8 +56,109 @@ public static class SemVerComparer
          return true;
       }
 
-      comparison = lPre.CompareTo(rPre, StringComparison.Ordinal);
+      comparison = ComparePreRelease(lPre, rPre);
       return true;
+   }
+
+   private static int ComparePreRelease(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
+   {
+      while (!left.IsEmpty && !right.IsEmpty)
+      {
+         var leftDot = left.IndexOf('.');
+         ReadOnlySpan<char> leftId;
+
+         if (leftDot >= 0)
+         {
+            leftId = left[..leftDot];
+            left = left[(leftDot + 1)..];
+         }
+         else
+         {
+            leftId = left;
+            left = default;
+         }
+
+         var rightDot = right.IndexOf('.');
+         ReadOnlySpan<char> rightId;
+
+         if (rightDot >= 0)
+         {
+            rightId = right[..rightDot];
+            right = right[(rightDot + 1)..];
+         }
+         else
+         {
+            rightId = right;
+            right = default;
+         }
+
+         var leftNumeric = IsAsciiDigits(leftId);
+         var rightNumeric = IsAsciiDigits(rightId);
+
+         int idComparison;
+
+         if (leftNumeric && rightNumeric)
+         {
+            idComparison = CompareUnsignedNumericSpans(leftId, rightId);
+         }
+         else if (leftNumeric)
+         {
+            idComparison = -1;
+         }
+         else if (rightNumeric)
+         {
+            idComparison = 1;
+         }
+         else
+         {
+            idComparison = leftId.CompareTo(rightId, StringComparison.Ordinal);
+         }
+
+         if (idComparison != 0)
+         {
+            return idComparison;
+         }
+      }
+
+      if (left.IsEmpty && right.IsEmpty)
+      {
+         return 0;
+      }
+
+      return left.IsEmpty ? -1 : 1;
+   }
+
+   private static bool IsAsciiDigits(ReadOnlySpan<char> span)
+   {
+      if (span.IsEmpty)
+      {
+         return false;
+      }
+
+      for (var i = 0; i < span.Length; i++)
+      {
+         if (span[i] is < '0' or > '9')
+         {
+            return false;
+         }
+      }
+
+      return true;
+   }
+
+   private static int CompareUnsignedNumericSpans(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
+   {
+      var lTrimmed = left.TrimStart('0');
+      var rTrimmed = right.TrimStart('0');
+
+      var lenCmp = lTrimmed.Length.CompareTo(rTrimmed.Length);
+
+      if (lenCmp != 0)
+      {
+         return lenCmp;
+      }
+
+      return lTrimmed.CompareTo(rTrimmed, StringComparison.Ordinal);
    }
 
    private static bool TryParse(
@@ -96,6 +197,15 @@ public static class SemVerComparer
       if (dashIdx >= 0)
       {
          prerelease = span[(dashIdx + 1)..];
+
+         if (prerelease.IsEmpty
+            || prerelease[0] == '.'
+            || prerelease[^1] == '.'
+            || prerelease.Contains("..".AsSpan(), StringComparison.Ordinal))
+         {
+            return false;
+         }
+
          span = span[..dashIdx];
       }
 

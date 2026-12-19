@@ -72,55 +72,106 @@ public sealed class FlagContext
    /// </summary>
    public bool TryGetAttribute(ReadOnlySpan<char> name, out ReadOnlySpan<char> value)
    {
-      if (name.Equals("userId", StringComparison.OrdinalIgnoreCase))
+      if (name.Equals("userId", StringComparison.OrdinalIgnoreCase) && TryReturn(UserId, out value))
       {
-         return TryReturn(UserId, out value);
+         return true;
       }
 
-      if (name.Equals("tenantId", StringComparison.OrdinalIgnoreCase))
+      if (name.Equals("tenantId", StringComparison.OrdinalIgnoreCase) && TryReturn(TenantId, out value))
       {
-         return TryReturn(TenantId, out value);
+         return true;
       }
 
-      if (name.Equals("env", StringComparison.OrdinalIgnoreCase)
-         || name.Equals("environment", StringComparison.OrdinalIgnoreCase))
+      if ((name.Equals("env", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("environment", StringComparison.OrdinalIgnoreCase))
+         && TryReturn(Environment, out value))
       {
-         return TryReturn(Environment, out value);
+         return true;
       }
 
-      if (name.Equals("region", StringComparison.OrdinalIgnoreCase))
+      if (name.Equals("region", StringComparison.OrdinalIgnoreCase) && TryReturn(Region, out value))
       {
-         return TryReturn(Region, out value);
+         return true;
       }
 
-      if (name.Equals("version", StringComparison.OrdinalIgnoreCase)
-         || name.Equals("appVersion", StringComparison.OrdinalIgnoreCase))
+      if ((name.Equals("version", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("appVersion", StringComparison.OrdinalIgnoreCase))
+         && TryReturn(AppVersion, out value))
       {
-         return TryReturn(AppVersion, out value);
+         return true;
       }
 
-      if (name.Equals("sessionId", StringComparison.OrdinalIgnoreCase))
+      if (name.Equals("sessionId", StringComparison.OrdinalIgnoreCase) && TryReturn(SessionId, out value))
       {
-         return TryReturn(SessionId, out value);
+         return true;
       }
 
       if (Attributes is not null)
       {
-         if (Attributes is Dictionary<string, string> dict)
+         if (TryGetFromAttributes(name, out value))
          {
-            var lookup = dict.GetAlternateLookup<ReadOnlySpan<char>>();
+            return true;
+         }
 
+         if (name.Equals("env", StringComparison.OrdinalIgnoreCase)
+            && TryGetFromAttributes("environment", out value))
+         {
+            return true;
+         }
+
+         if (name.Equals("environment", StringComparison.OrdinalIgnoreCase)
+            && TryGetFromAttributes("env", out value))
+         {
+            return true;
+         }
+
+         if (name.Equals("version", StringComparison.OrdinalIgnoreCase)
+            && TryGetFromAttributes("appVersion", out value))
+         {
+            return true;
+         }
+
+         if (name.Equals("appVersion", StringComparison.OrdinalIgnoreCase)
+            && TryGetFromAttributes("version", out value))
+         {
+            return true;
+         }
+      }
+
+      value = default;
+      return false;
+   }
+
+   private bool TryGetFromAttributes(ReadOnlySpan<char> name, out ReadOnlySpan<char> value)
+   {
+      if (Attributes is Dictionary<string, string> dict)
+      {
+         if (dict.TryGetAlternateLookup<ReadOnlySpan<char>>(out var lookup))
+         {
             if (lookup.TryGetValue(name, out var matched) && matched is not null)
             {
                value = matched.AsSpan();
                return true;
             }
+
+            value = default;
+            return false;
          }
-         else if (Attributes.TryGetValue(name.ToString(), out var matched) && matched is not null)
+
+         if (dict.TryGetValue(name.ToString(), out var fallbackMatched) && fallbackMatched is not null)
          {
-            value = matched.AsSpan();
+            value = fallbackMatched.AsSpan();
             return true;
          }
+
+         value = default;
+         return false;
+      }
+
+      if (Attributes!.TryGetValue(name.ToString(), out var customMatched) && customMatched is not null)
+      {
+         value = customMatched.AsSpan();
+         return true;
       }
 
       value = default;

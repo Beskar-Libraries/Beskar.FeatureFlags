@@ -182,7 +182,9 @@ internal static class FlagRuleEvaluator
       out int comparison)
    {
       if (double.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var left)
-         && double.TryParse(target, NumberStyles.Float, CultureInfo.InvariantCulture, out var right))
+         && double.TryParse(target, NumberStyles.Float, CultureInfo.InvariantCulture, out var right)
+         && double.IsFinite(left)
+         && double.IsFinite(right))
       {
          comparison = left.CompareTo(right);
          return true;
