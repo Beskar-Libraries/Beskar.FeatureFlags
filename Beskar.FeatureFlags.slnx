@@ -34,7 +34,12 @@
       <Project Path="Tests/Beskar.FeatureFlags.Mqtt.Tests/Beskar.FeatureFlags.Mqtt.Tests.csproj" />
       <Project Path="Tests/Beskar.FeatureFlags.Audit.Tests/Beskar.FeatureFlags.Audit.Tests.csproj" />
    </Folder>
-   <Folder Name="/Examples/" />
+   <Folder Name="/Examples/">
+      <Project Path="Examples/Beskar.FeatureFlags.Example.Core/Beskar.FeatureFlags.Example.Core.csproj" />
+      <Project Path="Examples/Beskar.FeatureFlags.Example.EntityFrameworkCore/Beskar.FeatureFlags.Example.EntityFrameworkCore.csproj" />
+      <Project Path="Examples/Beskar.FeatureFlags.Example.Mqtt/Beskar.FeatureFlags.Example.Mqtt.csproj" />
+      <Project Path="Examples/Beskar.FeatureFlags.Example.Audit/Beskar.FeatureFlags.Example.Audit.csproj" />
+   </Folder>
    <Folder Name="/Documentation/" />
    <Folder Name="/Benchmarks/" />
 </Solution>
