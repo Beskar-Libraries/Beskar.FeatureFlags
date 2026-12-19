@@ -343,14 +343,20 @@ public sealed class FlagEvaluator : IFlagEvaluator
 
       var raw = EvaluateRaw(flagKey, FlagValue.None, context);
 
-      if (raw.Reason == FlagEvaluationReason.FlagNotFound)
-      {
-         return new(raw.FlagKey, defaultValue, FlagEvaluationReason.FlagNotFound, raw.VariantKey, raw.RuleId, raw.FlagVersion);
-      }
-
-      if (raw.Value.TryDeserializeJson(jsonTypeInfo, out var parsed) && parsed is not null)
+      if (raw.Value.HasValue && raw.Value.TryDeserializeJson(jsonTypeInfo, out var parsed) && parsed is not null)
       {
          return new(raw.FlagKey, parsed, raw.Reason, raw.VariantKey, raw.RuleId, raw.FlagVersion);
+      }
+
+      if (!raw.Value.HasValue
+         && raw.Reason is FlagEvaluationReason.FlagNotFound
+            or FlagEvaluationReason.GlobalKillSwitch
+            or FlagEvaluationReason.KillSwitch
+            or FlagEvaluationReason.Disabled
+            or FlagEvaluationReason.ScheduleInactive
+            or FlagEvaluationReason.PrerequisiteFailed)
+      {
+         return new(raw.FlagKey, defaultValue, raw.Reason, raw.VariantKey, raw.RuleId, raw.FlagVersion);
       }
 
       return new(raw.FlagKey, defaultValue, FlagEvaluationReason.TypeMismatch, raw.VariantKey, raw.RuleId, raw.FlagVersion);
@@ -432,12 +438,12 @@ public sealed class FlagEvaluator : IFlagEvaluator
          if (rule.RolloutVariants is { Count: > 0 })
          {
             if (FlagRuleEvaluator.TrySelectVariant(
-                   definition,
-                   rule.RolloutVariants,
-                   rule.BucketAttribute,
-                   context,
-                   _bucketer,
-                   out var variant)
+               definition,
+               rule.RolloutVariants,
+               rule.BucketAttribute,
+               context,
+               _bucketer,
+               out var variant)
                && variant is not null)
             {
                return new(

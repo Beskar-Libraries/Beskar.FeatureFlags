@@ -82,11 +82,11 @@ public sealed partial class FlagsGenerator
          var attr = isLiveConfig ? configAttr! : featureAttr!;
 
          if (!ValidateMethodSignature(
-                method,
-                out var hasContextParam,
-                out var contextParamName,
-                out var contextParamIsNullable,
-                out var contextParamHasDefault))
+            method,
+            out var hasContextParam,
+            out var contextParamName,
+            out var contextParamIsNullable,
+            out var contextParamHasDefault))
          {
             diagnostics.Add(InvalidMethodSignatureRule.Id, memberLocation, method.Name);
             continue;

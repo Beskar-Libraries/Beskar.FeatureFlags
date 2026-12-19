@@ -348,7 +348,7 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
          Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
 
-         if (!_cache.TryGet(flagKey, out _))
+         if (!_cache.TryGet(flagKey, out var cached) || cached is null || cached.Version != current.Version)
          {
             _cache.SeedCacheSilently(current);
          }
@@ -442,7 +442,7 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
          Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
 
-         if (!_cache.TryGet(flagKey, out _))
+         if (!_cache.TryGet(flagKey, out var cached) || cached is null || cached.Version != current.Version)
          {
             _cache.SeedCacheSilently(current);
          }

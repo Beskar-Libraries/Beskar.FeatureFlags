@@ -59,3 +59,4 @@ public sealed partial class CommerceFlags
 | `BF0006` | Method is static, generic, non-partial, returns `void`, or has invalid parameters. |
 | `BF0007` | `[LiveConfig]` `MinValue` is greater than `MaxValue`. |
 | `BF0008` | Both `[FeatureFlag]` and `[LiveConfig]` applied to the same method. |
+| `BF0009` | Enclosing type of a nested `[FlagSet]` is not declared `partial`. |

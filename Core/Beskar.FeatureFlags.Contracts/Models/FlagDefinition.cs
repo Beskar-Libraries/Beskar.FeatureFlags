@@ -212,8 +212,8 @@ public sealed class FlagDefinition
       };
    }
 
-   /// <summary>Returns a copy with an updated enabled state.</summary>
-   public FlagDefinition WithEnabled(bool enabled)
+   /// <summary>Returns a copy with an updated enabled state, optionally clearing any active fallthrough rollout or variant split.</summary>
+   public FlagDefinition WithEnabled(bool enabled, bool clearFallthroughRollout = false)
       => new()
       {
          Key = Key,
@@ -225,8 +225,8 @@ public sealed class FlagDefinition
          OffValue = OffValue,
          FallthroughValue = FallthroughValue,
          FallthroughVariantKey = FallthroughVariantKey,
-         FallthroughRolloutBasisPoints = FallthroughRolloutBasisPoints,
-         FallthroughVariants = FallthroughVariants,
+         FallthroughRolloutBasisPoints = clearFallthroughRollout ? null : FallthroughRolloutBasisPoints,
+         FallthroughVariants = clearFallthroughRollout ? null : FallthroughVariants,
          BucketAttribute = BucketAttribute,
          BucketingSalt = BucketingSalt,
          Rules = Rules,

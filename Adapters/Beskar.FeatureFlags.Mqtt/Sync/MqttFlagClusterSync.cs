@@ -38,6 +38,7 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
    private readonly Lock _keyLock = new();
 
    private IAsyncDisposable? _subscription;
+   private long _lastGlobalKillVersion = -1;
    private long _totalPublished;
    private long _totalApplied;
    private long _totalRejected;
@@ -56,8 +57,22 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
       _store = store;
       _options = options ?? new MqttFlagSyncOptions();
 
+      ArgumentException.ThrowIfNullOrWhiteSpace(_options.TopicPrefix);
+      ArgumentException.ThrowIfNullOrWhiteSpace(_options.Namespace);
+      ArgumentException.ThrowIfNullOrWhiteSpace(_options.NodeId);
+
       var prefix = _options.TopicPrefix.TrimEnd('/');
       var ns = _options.Namespace.Trim('/');
+
+      if (string.IsNullOrWhiteSpace(prefix))
+      {
+         throw new ArgumentException("TopicPrefix must contain at least one non-slash character.", nameof(options));
+      }
+
+      if (string.IsNullOrWhiteSpace(ns))
+      {
+         throw new ArgumentException("Namespace must contain at least one non-slash character.", nameof(options));
+      }
 
       _flagTopicPrefix = $"{prefix}/{ns}/flag/";
       _globalKillTopic = $"{prefix}/{ns}/_global_kill";
@@ -315,10 +330,10 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
       if (_hmacKey is not null)
       {
          if (!MqttFlagSignature.TryGetUserPropertyValue(
-                message.UserProperties,
-                _signatureHeaderUtf8,
-                out var candidateSig,
-                out var isDuplicate))
+            message.UserProperties,
+            _signatureHeaderUtf8,
+            out var candidateSig,
+            out var isDuplicate))
          {
             Reject(
                context,
@@ -358,8 +373,21 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
 
       if (string.Equals(message.Topic, _globalKillTopic, StringComparison.Ordinal))
       {
-         if (TryParseGlobalKillPayload(message.Payload.Span, out var active))
+         if (TryParseGlobalKillPayload(message.Payload.Span, out var active, out var incomingVersion))
          {
+            lock (_stateLock)
+            {
+               if (incomingVersion >= 0 && incomingVersion < _lastGlobalKillVersion)
+               {
+                  return;
+               }
+
+               if (incomingVersion > _lastGlobalKillVersion)
+               {
+                  _lastGlobalKillVersion = incomingVersion;
+               }
+            }
+
             await _store.SetGlobalKillSwitchAsync(active, mutation, ct).ConfigureAwait(false);
             Interlocked.Increment(ref _totalApplied);
          }
@@ -414,9 +442,10 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
       _options.OnRejectedMessage?.Invoke(topic, detail);
    }
 
-   private static bool TryParseGlobalKillPayload(ReadOnlySpan<byte> payload, out bool active)
+   private static bool TryParseGlobalKillPayload(ReadOnlySpan<byte> payload, out bool active, out long version)
    {
       active = false;
+      version = -1;
 
       if (payload.IsEmpty)
       {
@@ -432,21 +461,46 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
             return false;
          }
 
+         var foundActive = false;
+
          while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
          {
-            if (reader.TokenType == JsonTokenType.PropertyName && reader.ValueTextEquals("active"u8))
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+               continue;
+            }
+
+            if (reader.ValueTextEquals("active"u8))
             {
                reader.Read();
-               active = reader.TokenType == JsonTokenType.True;
-               return true;
+
+               if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
+               {
+                  active = reader.TokenType == JsonTokenType.True;
+                  foundActive = true;
+               }
+            }
+            else if (reader.ValueTextEquals("version"u8))
+            {
+               reader.Read();
+
+               if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var parsedVersion))
+               {
+                  version = parsedVersion;
+               }
+            }
+            else
+            {
+               reader.Read();
+               reader.Skip();
             }
          }
+
+         return foundActive;
       }
       catch (JsonException)
       {
          return false;
       }
-
-      return false;
    }
 }
