@@ -1,4 +1,5 @@
 using Beskar.Audit.Contracts.Enums;
+using Beskar.FeatureFlags.Contracts.Models;
 
 namespace Beskar.FeatureFlags.Audit.Options;
 
@@ -24,4 +25,10 @@ public sealed class FlagAuditOptions
 
    /// <summary>Whether to audit internal cache-refresh reloads such as EF Core startup/poll syncs (defaults to <c>false</c>).</summary>
    public bool AuditInternalRefreshes { get; set; }
+
+   /// <summary>
+   /// Optional delegate producing a custom human-readable audit message for a <see cref="FlagChangeEvent"/>.
+   /// When <c>null</c> or returning <c>null</c>, the built-in default message is used.
+   /// </summary>
+   public Func<FlagChangeEvent, string?>? MessageFormatter { get; set; }
 }

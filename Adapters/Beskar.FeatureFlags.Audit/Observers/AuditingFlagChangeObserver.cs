@@ -44,7 +44,8 @@ public sealed class AuditingFlagChangeObserver : IFlagChangeObserver
          return;
       }
 
-      var (eventCode, severity, message) = ClassifyChange(change);
+      var (eventCode, severity, defaultMessage) = ClassifyChange(change);
+      var message = _options.MessageFormatter?.Invoke(change) ?? defaultMessage;
 
       await _auditRecorder.RecordRawAsync(
          eventCode: eventCode,
