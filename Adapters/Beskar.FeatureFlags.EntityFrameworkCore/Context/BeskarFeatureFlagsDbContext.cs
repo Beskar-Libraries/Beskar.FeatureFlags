@@ -2,6 +2,7 @@ using Beskar.FeatureFlags.EntityFrameworkCore.Configuration;
 using Beskar.FeatureFlags.EntityFrameworkCore.Entities;
 using Beskar.FeatureFlags.EntityFrameworkCore.Options;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace Beskar.FeatureFlags.EntityFrameworkCore.Context;
 
@@ -22,11 +23,20 @@ public class BeskarFeatureFlagsDbContext : DbContext
       _options = flagOptions;
    }
 
+   internal FlagEfCoreOptions? FlagOptions => _options;
+
    /// <summary>Persisted feature flag and live configuration records.</summary>
    public DbSet<FlagRecordEntity> Flags => Set<FlagRecordEntity>();
 
    /// <summary>Global kill-switch and monotonic revision state rows.</summary>
    public DbSet<FlagSystemStateEntity> FlagStates => Set<FlagSystemStateEntity>();
+
+   /// <inheritdoc />
+   protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+   {
+      base.OnConfiguring(optionsBuilder);
+      optionsBuilder.ReplaceService<IModelCacheKeyFactory, FlagModelCacheKeyFactory>();
+   }
 
    /// <inheritdoc />
    protected override void OnModelCreating(ModelBuilder modelBuilder)

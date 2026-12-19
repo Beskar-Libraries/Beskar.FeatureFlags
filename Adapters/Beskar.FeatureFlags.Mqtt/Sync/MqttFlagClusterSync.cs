@@ -31,11 +31,16 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
    private readonly MqttFlagSyncOptions _options;
    private readonly byte[]? _hmacKey;
    private readonly byte[] _signatureHeaderUtf8;
+
+   private readonly string _namespace;
    private readonly string _flagTopicPrefix;
    private readonly string _globalKillTopic;
    private readonly string _wildcardFilter;
    private readonly Lock _stateLock = new();
    private readonly Lock _keyLock = new();
+
+   private readonly SemaphoreSlim _startGate = new(1, 1);
+   private readonly HashSet<string> _knownPublishedKeys = new(StringComparer.Ordinal);
 
    private IAsyncDisposable? _subscription;
    private long _lastGlobalKillVersion = -1;
@@ -74,6 +79,7 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          throw new ArgumentException("Namespace must contain at least one non-slash character.", nameof(options));
       }
 
+      _namespace = ns;
       _flagTopicPrefix = $"{prefix}/{ns}/flag/";
       _globalKillTopic = $"{prefix}/{ns}/_global_kill";
       _wildcardFilter = $"{prefix}/{ns}/#";
@@ -104,35 +110,50 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          return;
       }
 
-      IAsyncDisposable? existing;
+      await _startGate.WaitAsync(ct).ConfigureAwait(false);
 
-      lock (_stateLock)
+      try
       {
-         existing = _subscription;
-      }
+         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-      if (existing is not null)
-      {
-         return;
-      }
-
-      var token = await _client
-         .SubscribeTopicAsync(_wildcardFilter, HandleIncomingMessageAsync, _options.QualityOfService, ct)
-         .ConfigureAwait(false);
-
-      lock (_stateLock)
-      {
-         if (Volatile.Read(ref _disposed) != 0)
+         lock (_stateLock)
          {
-            _ = token.DisposeAsync();
-            return;
+            if (_subscription is not null)
+            {
+               return;
+            }
          }
 
-         _subscription = token;
+         var token = await _client
+            .SubscribeTopicAsync(_wildcardFilter, HandleIncomingMessageAsync, _options.QualityOfService, ct)
+            .ConfigureAwait(false);
+
+         var shouldDisposeToken = false;
+
+         lock (_stateLock)
+         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+               shouldDisposeToken = true;
+            }
+            else
+            {
+               _subscription = token;
+            }
+         }
+
+         if (shouldDisposeToken)
+         {
+            await token.DisposeAsync().ConfigureAwait(false);
+         }
+      }
+      finally
+      {
+         _startGate.Release();
       }
    }
 
-   /// <summary>Publishes every flag currently in the local store as a retained MQTT v5.0 message.</summary>
+   /// <summary>Publishes every flag currently in the local store matching this namespace as a retained MQTT v5.0 message.</summary>
    public async ValueTask PublishFullSnapshotAsync(FlagMutationContext mutation = default, CancellationToken ct = default)
    {
       ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -141,15 +162,26 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
 
       foreach (var pair in snapshot.Flags)
       {
+         if (!string.Equals(pair.Value.Namespace, _namespace, StringComparison.Ordinal))
+         {
+            continue;
+         }
+
          var payload = FlagJsonCodec.SerializeDefinition(pair.Value, indented: false);
          var topic = _flagTopicPrefix + pair.Key;
 
          await PublishRetainedAsync(topic, payload, mutation.Actor, mutation.Reason ?? "Snapshot sync", ct).ConfigureAwait(false);
+
+         lock (_stateLock)
+         {
+            _knownPublishedKeys.Add(pair.Key);
+         }
       }
 
       if (snapshot.GlobalKillSwitchActive)
       {
-         await PublishGlobalKillAsync(true, snapshot.Version, mutation.Actor, mutation.Reason, ct).ConfigureAwait(false);
+         var version = CurrentOrNextGlobalKillVersion();
+         await PublishGlobalKillAsync(true, version, mutation.Actor, mutation.Reason, ct).ConfigureAwait(false);
       }
    }
 
@@ -171,22 +203,44 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          case FlagChangeKind.Created:
          case FlagChangeKind.Updated:
          case FlagChangeKind.KillSwitchToggled:
-            if (change.Current is not null)
+            if (change.Current is not null
+               && string.Equals(change.Current.Namespace, _namespace, StringComparison.Ordinal))
             {
                var payload = FlagJsonCodec.SerializeDefinition(change.Current, indented: false);
                var topic = _flagTopicPrefix + change.Current.Key;
 
                await PublishRetainedAsync(topic, payload, change.Actor, change.Reason, ct).ConfigureAwait(false);
+
+               lock (_stateLock)
+               {
+                  _knownPublishedKeys.Add(change.Current.Key);
+               }
             }
 
             break;
 
          case FlagChangeKind.Deleted:
-            await PublishRetainedAsync(_flagTopicPrefix + change.FlagKey, [], change.Actor, change.Reason, ct).ConfigureAwait(false);
+            if (string.Equals(change.Namespace, _namespace, StringComparison.Ordinal))
+            {
+               await PublishRetainedAsync(_flagTopicPrefix + change.FlagKey, [], change.Actor, change.Reason, ct).ConfigureAwait(false);
+
+               lock (_stateLock)
+               {
+                  _knownPublishedKeys.Remove(change.FlagKey);
+               }
+            }
+
             break;
 
          case FlagChangeKind.GlobalKillSwitchToggled:
-            await PublishGlobalKillAsync(change.GlobalKillSwitchActive, change.Version, change.Actor, change.Reason, ct).ConfigureAwait(false);
+         {
+            var version = NextGlobalKillVersion();
+            await PublishGlobalKillAsync(change.GlobalKillSwitchActive, version, change.Actor, change.Reason, ct).ConfigureAwait(false);
+            break;
+         }
+
+         case FlagChangeKind.Reloaded:
+            await PublishReloadedSnapshotAsync(change, ct).ConfigureAwait(false);
             break;
       }
    }
@@ -203,6 +257,11 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          return;
       }
 
+      if (_store is IObservableFlagStore observable)
+      {
+         observable.RemoveObserver(this);
+      }
+
       IAsyncDisposable? sub;
 
       lock (_stateLock)
@@ -216,6 +275,8 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          await sub.DisposeAsync().ConfigureAwait(false);
       }
 
+      _startGate.Dispose();
+
       lock (_keyLock)
       {
          if (_hmacKey is not null)
@@ -223,6 +284,83 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
             CryptographicOperations.ZeroMemory(_hmacKey);
          }
       }
+   }
+
+   private async ValueTask PublishReloadedSnapshotAsync(FlagChangeEvent change, CancellationToken ct)
+   {
+      var snapshot = _store.GetSnapshot();
+      var currentKeys = new HashSet<string>(StringComparer.Ordinal);
+      List<string>? removedKeys = null;
+
+      foreach (var pair in snapshot.Flags)
+      {
+         if (!string.Equals(pair.Value.Namespace, _namespace, StringComparison.Ordinal))
+         {
+            continue;
+         }
+
+         currentKeys.Add(pair.Key);
+
+         var payload = FlagJsonCodec.SerializeDefinition(pair.Value, indented: false);
+         var topic = _flagTopicPrefix + pair.Key;
+
+         await PublishRetainedAsync(topic, payload, change.Actor, change.Reason ?? "Snapshot reload", ct).ConfigureAwait(false);
+      }
+
+      lock (_stateLock)
+      {
+         foreach (var existingKey in _knownPublishedKeys)
+         {
+            if (!currentKeys.Contains(existingKey))
+            {
+               removedKeys ??= [];
+               removedKeys.Add(existingKey);
+            }
+         }
+
+         _knownPublishedKeys.Clear();
+
+         foreach (var key in currentKeys)
+         {
+            _knownPublishedKeys.Add(key);
+         }
+      }
+
+      if (removedKeys is not null)
+      {
+         for (var i = 0; i < removedKeys.Count; i++)
+         {
+            await PublishRetainedAsync(_flagTopicPrefix + removedKeys[i], [], change.Actor, change.Reason ?? "Snapshot reload", ct).ConfigureAwait(false);
+         }
+      }
+
+      var version = NextGlobalKillVersion();
+      await PublishGlobalKillAsync(change.GlobalKillSwitchActive, version, change.Actor, change.Reason ?? "Snapshot reload", ct).ConfigureAwait(false);
+   }
+
+   private long NextGlobalKillVersion()
+   {
+      var nowMicros = (DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).Ticks / 10L;
+
+      lock (_stateLock)
+      {
+         var next = Math.Max(nowMicros, _lastGlobalKillVersion + 1L);
+         _lastGlobalKillVersion = next;
+         return next;
+      }
+   }
+
+   private long CurrentOrNextGlobalKillVersion()
+   {
+      lock (_stateLock)
+      {
+         if (_lastGlobalKillVersion > 0)
+         {
+            return _lastGlobalKillVersion;
+         }
+      }
+
+      return NextGlobalKillVersion();
    }
 
    private async ValueTask PublishGlobalKillAsync(
@@ -321,12 +459,6 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
 
       var message = context.Message;
 
-      if (MqttFlagSignature.TryGetUserPropertyString(message.UserProperties, HeaderNodeUtf8, out var originNode)
-         && string.Equals(originNode, _options.NodeId, StringComparison.Ordinal))
-      {
-         return;
-      }
-
       if (_hmacKey is not null)
       {
          if (!MqttFlagSignature.TryGetUserPropertyValue(
@@ -365,6 +497,12 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          }
       }
 
+      if (MqttFlagSignature.TryGetUserPropertyString(message.UserProperties, HeaderNodeUtf8, out var originNode)
+         && string.Equals(originNode, _options.NodeId, StringComparison.Ordinal))
+      {
+         return;
+      }
+
       MqttFlagSignature.TryGetUserPropertyString(message.UserProperties, HeaderActorUtf8, out var actor);
       MqttFlagSignature.TryGetUserPropertyString(message.UserProperties, HeaderReasonUtf8, out var reason);
 
@@ -375,6 +513,8 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
       {
          if (TryParseGlobalKillPayload(message.Payload.Span, out var active, out var incomingVersion))
          {
+            var isDuplicateNoOp = false;
+
             lock (_stateLock)
             {
                if (incomingVersion >= 0 && incomingVersion < _lastGlobalKillVersion)
@@ -382,10 +522,21 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
                   return;
                }
 
-               if (incomingVersion > _lastGlobalKillVersion)
+               if (incomingVersion >= 0
+                  && incomingVersion == _lastGlobalKillVersion
+                  && active == _store.GetSnapshot().GlobalKillSwitchActive)
+               {
+                  isDuplicateNoOp = true;
+               }
+               else if (incomingVersion > _lastGlobalKillVersion)
                {
                   _lastGlobalKillVersion = incomingVersion;
                }
+            }
+
+            if (isDuplicateNoOp)
+            {
+               return;
             }
 
             await _store.SetGlobalKillSwitchAsync(active, mutation, ct).ConfigureAwait(false);
@@ -424,15 +575,46 @@ public sealed class MqttFlagClusterSync : IFlagChangeObserver, IAsyncDisposable,
          return;
       }
 
-      if (_store.TryGet(incoming.Key, out var existing)
-         && existing is not null
-         && incoming.Version < existing.Version)
+      if (!string.Equals(incoming.Key, flagKey, StringComparison.Ordinal))
       {
+         Reject(context, message.Topic, "Flag payload key does not match MQTT topic key.");
          return;
+      }
+
+      if (!string.Equals(incoming.Namespace, _namespace, StringComparison.Ordinal))
+      {
+         Reject(context, message.Topic, "Flag payload namespace does not match configured sync namespace.");
+         return;
+      }
+
+      if (_store.TryGet(incoming.Key, out var existing) && existing is not null)
+      {
+         if (incoming.Version < existing.Version)
+         {
+            return;
+         }
+
+         if (incoming.Version == existing.Version && AreDefinitionsEquivalent(existing, incoming))
+         {
+            return;
+         }
       }
 
       await _store.SetAsync(incoming, mutation, ct).ConfigureAwait(false);
       Interlocked.Increment(ref _totalApplied);
+   }
+
+   private static bool AreDefinitionsEquivalent(FlagDefinition left, FlagDefinition right)
+   {
+      var normalizedLeft = FlagJsonCodec.SerializeDefinition(
+         left.WithStamp(0, DateTimeOffset.UnixEpoch, null),
+         indented: false);
+
+      var normalizedRight = FlagJsonCodec.SerializeDefinition(
+         right.WithStamp(0, DateTimeOffset.UnixEpoch, null),
+         indented: false);
+
+      return normalizedLeft.AsSpan().SequenceEqual(normalizedRight);
    }
 
    private void Reject(MessageReceiveContext context, string topic, string detail)

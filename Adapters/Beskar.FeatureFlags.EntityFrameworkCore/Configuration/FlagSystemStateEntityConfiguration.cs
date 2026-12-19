@@ -35,6 +35,7 @@ public sealed class FlagSystemStateEntityConfiguration : IEntityTypeConfiguratio
          .IsRequired();
 
       builder.Property(static x => x.StateVersion)
+         .IsConcurrencyToken()
          .IsRequired();
 
       builder.Property(static x => x.UpdatedAtUtc)

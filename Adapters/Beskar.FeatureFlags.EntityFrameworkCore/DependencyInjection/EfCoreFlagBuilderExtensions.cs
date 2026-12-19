@@ -1,4 +1,5 @@
 using Beskar.FeatureFlags.Contracts.Interfaces;
+using Beskar.FeatureFlags.DependencyInjection;
 using Beskar.FeatureFlags.EntityFrameworkCore.Options;
 using Beskar.FeatureFlags.EntityFrameworkCore.Stores;
 using Beskar.FeatureFlags.Observability;
@@ -52,7 +53,7 @@ public static class EfCoreFlagBuilderExtensions
             static sp => sp.GetRequiredService<EfCoreFlagStore<TContext>>()));
 
          builder.Services.Replace(ServiceDescriptor.Singleton<IFlagStore>(
-            static sp => sp.GetRequiredService<EfCoreFlagStore<TContext>>()));
+            FlagServiceCollectionExtensions.ResolveEffectiveFlagStore));
 
          return builder;
       }

@@ -1,3 +1,4 @@
+using Beskar.FeatureFlags.Contracts.Enums;
 using Beskar.FeatureFlags.Contracts.Interfaces;
 using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.FeatureFlags.EntityFrameworkCore.Entities;
@@ -243,10 +244,15 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
             FlagEntityMapper.ApplyToEntity(existing, stamped);
          }
 
-         var newStateVersion = await BumpStateVersionAsync(db, globalKillSwitchOverride: null, now, mutation.Actor, ct).ConfigureAwait(false);
+         var (prevStateVersion, newStateVersion) = await BumpStateVersionAsync(
+            db,
+            globalKillSwitchOverride: null,
+            now,
+            mutation.Actor,
+            ct).ConfigureAwait(false);
 
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
-         Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+         AdvanceObservedDbVersionIfContiguous(prevStateVersion, newStateVersion);
 
          return await _cache.SetAsync(stamped, mutation, ct).ConfigureAwait(false);
       }
@@ -285,17 +291,47 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
 
          if (existing is null)
          {
-            return false;
+            return await _cache.RemoveAsync(flagKey, mutation, ct).ConfigureAwait(false);
          }
+
+         FlagEntityMapper.TryToDefinition(existing, out var previousFromDb);
 
          db.Set<FlagRecordEntity>().Remove(existing);
 
-         var newStateVersion = await BumpStateVersionAsync(db, globalKillSwitchOverride: null, now, mutation.Actor, ct).ConfigureAwait(false);
+         var (prevStateVersion, newStateVersion) = await BumpStateVersionAsync(
+            db,
+            globalKillSwitchOverride: null,
+            now,
+            mutation.Actor,
+            ct).ConfigureAwait(false);
 
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
-         Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+         AdvanceObservedDbVersionIfContiguous(prevStateVersion, newStateVersion);
 
-         return await _cache.RemoveAsync(flagKey, mutation, ct).ConfigureAwait(false);
+         var removedFromCache = await _cache.RemoveAsync(flagKey, mutation, ct).ConfigureAwait(false);
+
+         if (!removedFromCache)
+         {
+            var fallbackChange = new FlagChangeEvent
+            {
+               FlagKey = flagKey,
+               Namespace = previousFromDb?.Namespace ?? existing.Namespace,
+               Kind = FlagChangeKind.Deleted,
+               Version = existing.Version + 1,
+               Actor = mutation.Actor,
+               Reason = mutation.Reason,
+               Source = mutation.Source ?? "local",
+               CorrelationId = mutation.CorrelationId,
+               OccurredAtUtc = now,
+               Previous = previousFromDb,
+               Current = null,
+               GlobalKillSwitchActive = _cache.GetSnapshot().GlobalKillSwitchActive
+            };
+
+            await _cache.PublishChangeAsync(fallbackChange, ct).ConfigureAwait(false);
+         }
+
+         return true;
       }
       finally
       {
@@ -343,15 +379,17 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
 
          FlagEntityMapper.ApplyToEntity(existing, updated);
 
-         var newStateVersion = await BumpStateVersionAsync(db, globalKillSwitchOverride: null, now, mutation.Actor, ct).ConfigureAwait(false);
+         var (prevStateVersion, newStateVersion) = await BumpStateVersionAsync(
+            db,
+            globalKillSwitchOverride: null,
+            now,
+            mutation.Actor,
+            ct).ConfigureAwait(false);
 
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
-         Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+         AdvanceObservedDbVersionIfContiguous(prevStateVersion, newStateVersion);
 
-         if (!_cache.TryGet(flagKey, out var cached) || cached is null || cached.Version != current.Version)
-         {
-            _cache.SeedCacheSilently(current);
-         }
+         _cache.SeedCacheSilently(current);
 
          return await _cache.SetKillSwitchAsync(flagKey, active, killSwitchValue, mutation, ct).ConfigureAwait(false);
       }
@@ -384,10 +422,15 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
          await using var lease = await RentContextAsync(ct).ConfigureAwait(false);
          var db = lease.Context;
 
-         var newStateVersion = await BumpStateVersionAsync(db, globalKillSwitchOverride: active, now, mutation.Actor, ct).ConfigureAwait(false);
+         var (prevStateVersion, newStateVersion) = await BumpStateVersionAsync(
+            db,
+            globalKillSwitchOverride: active,
+            now,
+            mutation.Actor,
+            ct).ConfigureAwait(false);
 
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
-         Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+         AdvanceObservedDbVersionIfContiguous(prevStateVersion, newStateVersion);
 
          await _cache.SetGlobalKillSwitchAsync(active, mutation, ct).ConfigureAwait(false);
       }
@@ -437,15 +480,17 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
 
          FlagEntityMapper.ApplyToEntity(existing, updated);
 
-         var newStateVersion = await BumpStateVersionAsync(db, globalKillSwitchOverride: null, now, mutation.Actor, ct).ConfigureAwait(false);
+         var (prevStateVersion, newStateVersion) = await BumpStateVersionAsync(
+            db,
+            globalKillSwitchOverride: null,
+            now,
+            mutation.Actor,
+            ct).ConfigureAwait(false);
 
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
-         Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+         AdvanceObservedDbVersionIfContiguous(prevStateVersion, newStateVersion);
 
-         if (!_cache.TryGet(flagKey, out var cached) || cached is null || cached.Version != current.Version)
-         {
-            _cache.SeedCacheSilently(current);
-         }
+         _cache.SeedCacheSilently(current);
 
          return await _cache.SetPercentageRolloutAsync(flagKey, percentage, bucketAttribute, mutation, ct).ConfigureAwait(false);
       }
@@ -516,10 +561,23 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
             }
          }
 
-         var newStateVersion = await BumpStateVersionAsync(db, globalKillSwitchActive, now, mutation.Actor, ct).ConfigureAwait(false);
+         var (prevStateVersion, newStateVersion) = await BumpStateVersionAsync(
+            db,
+            globalKillSwitchActive,
+            now,
+            mutation.Actor,
+            ct).ConfigureAwait(false);
 
          await db.SaveChangesAsync(ct).ConfigureAwait(false);
-         Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+
+         if (globalKillSwitchActive.HasValue)
+         {
+            Volatile.Write(ref _lastObservedDbVersion, newStateVersion);
+         }
+         else
+         {
+            AdvanceObservedDbVersionIfContiguous(prevStateVersion, newStateVersion);
+         }
 
          await _cache.ReplaceAllAsync(incomingByKey.Values, globalKillSwitchActive, mutation, ct).ConfigureAwait(false);
       }
@@ -580,7 +638,15 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
       return new DbContextLease<TContext>(scopedContext, scope, ownsContext: false);
    }
 
-   private static async ValueTask<long> BumpStateVersionAsync(
+   private void AdvanceObservedDbVersionIfContiguous(long previousDbVersion, long newDbVersion)
+   {
+      if (Volatile.Read(ref _lastObservedDbVersion) == previousDbVersion)
+      {
+         Volatile.Write(ref _lastObservedDbVersion, newDbVersion);
+      }
+   }
+
+   private static async ValueTask<(long PreviousStateVersion, long NewStateVersion)> BumpStateVersionAsync(
       TContext db,
       bool? globalKillSwitchOverride,
       DateTimeOffset now,
@@ -603,8 +669,10 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
          };
 
          db.Set<FlagSystemStateEntity>().Add(state);
-         return state.StateVersion;
+         return (0L, state.StateVersion);
       }
+
+      var previousVersion = state.StateVersion;
 
       if (globalKillSwitchOverride.HasValue)
       {
@@ -615,7 +683,7 @@ public sealed class EfCoreFlagStore<TContext> : IObservableFlagStore, IAsyncDisp
       state.UpdatedAtUtc = now;
       state.UpdatedBy = actor;
 
-      return state.StateVersion;
+      return (previousVersion, state.StateVersion);
    }
 
    private async Task RunPollingLoopAsync(TimeSpan interval, CancellationToken ct)

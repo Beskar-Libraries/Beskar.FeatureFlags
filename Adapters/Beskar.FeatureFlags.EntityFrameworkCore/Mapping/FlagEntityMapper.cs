@@ -11,6 +11,8 @@ namespace Beskar.FeatureFlags.EntityFrameworkCore.Mapping;
 /// </summary>
 internal static class FlagEntityMapper
 {
+   private const int MaxFallthroughValueTextLength = 1024;
+
    public static FlagRecordEntity ToEntity(FlagDefinition definition)
    {
       var jsonBytes = FlagJsonCodec.SerializeDefinition(definition, indented: false);
@@ -23,7 +25,7 @@ internal static class FlagEntityMapper
          ValueKind = definition.ValueKind.ToFastString(),
          Enabled = definition.Enabled,
          KillSwitchActive = definition.KillSwitchActive,
-         FallthroughValueText = definition.FallthroughValue.ToInvariantString(),
+         FallthroughValueText = FormatFallthroughValueText(definition),
          DefinitionJson = json,
          Description = definition.Description,
          Version = definition.Version,
@@ -40,12 +42,20 @@ internal static class FlagEntityMapper
       entity.ValueKind = definition.ValueKind.ToFastString();
       entity.Enabled = definition.Enabled;
       entity.KillSwitchActive = definition.KillSwitchActive;
-      entity.FallthroughValueText = definition.FallthroughValue.ToInvariantString();
+      entity.FallthroughValueText = FormatFallthroughValueText(definition);
       entity.DefinitionJson = Encoding.UTF8.GetString(jsonBytes);
       entity.Description = definition.Description;
       entity.Version = definition.Version;
       entity.UpdatedAtUtc = definition.UpdatedAtUtc;
       entity.UpdatedBy = definition.UpdatedBy;
+   }
+
+   private static string FormatFallthroughValueText(FlagDefinition definition)
+   {
+      var text = definition.FallthroughValue.ToInvariantString();
+      return text.Length <= MaxFallthroughValueTextLength
+         ? text
+         : text[..MaxFallthroughValueTextLength];
    }
 
    public static bool TryToDefinition(FlagRecordEntity entity, out FlagDefinition? definition)
