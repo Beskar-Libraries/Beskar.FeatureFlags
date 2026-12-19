@@ -24,5 +24,17 @@ public enum FlagValueKind : byte
    Double = 4,
 
    /// <summary>UTF-16 string value.</summary>
-   String = 5
+   String = 5,
+
+   /// <summary>Exact base-10 decimal value suited for financial, pricing, and threshold configuration.</summary>
+   Decimal = 6,
+
+   /// <summary>Duration value suited for timeouts, TTLs, retry delays, and rate-limit windows.</summary>
+   TimeSpan = 7,
+
+   /// <summary>UTC timestamp value suited for cutover dates, schedules, and maintenance deadlines.</summary>
+   DateTimeOffset = 8,
+
+   /// <summary>Raw JSON payload suited for structured configuration objects and lists.</summary>
+   Json = 9
 }
