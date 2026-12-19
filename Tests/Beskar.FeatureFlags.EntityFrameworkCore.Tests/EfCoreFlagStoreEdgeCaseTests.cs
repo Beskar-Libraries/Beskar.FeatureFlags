@@ -1,8 +1,10 @@
 using Beskar.FeatureFlags.Contracts.Enums;
+using Beskar.FeatureFlags.Contracts.Interfaces;
 using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.FeatureFlags.DependencyInjection;
 using Beskar.FeatureFlags.EntityFrameworkCore.Context;
 using Beskar.FeatureFlags.EntityFrameworkCore.DependencyInjection;
+using Beskar.FeatureFlags.EntityFrameworkCore.Entities;
 using Beskar.FeatureFlags.EntityFrameworkCore.Stores;
 using Beskar.FeatureFlags.EntityFrameworkCore.Tests.Fixtures;
 using Beskar.FeatureFlags.Observability;
@@ -202,6 +204,208 @@ public sealed class EfCoreFlagStoreEdgeCaseTests
          if (File.Exists(dbPath))
          {
             File.Delete(dbPath);
+         }
+      }
+   }
+
+   [Test]
+   public async Task LocalWriteDoesNotMaskExternalDatabaseChangesOrGlobalKillSwitch()
+   {
+      var dbPath = Path.Combine(Path.GetTempPath(), $"beskar-ff-ef-mask-{Guid.NewGuid():N}.db");
+
+      try
+      {
+         var connStr = $"Data Source={dbPath}";
+
+         var servicesA = new ServiceCollection();
+         servicesA.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite(connStr));
+         servicesA.AddBeskarFeatureFlags().UseEfCoreStore<BeskarFeatureFlagsDbContext>();
+
+         var servicesB = new ServiceCollection();
+         servicesB.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite(connStr));
+         servicesB.AddBeskarFeatureFlags().UseEfCoreStore<BeskarFeatureFlagsDbContext>();
+
+         await using var providerA = servicesA.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+         await using var providerB = servicesB.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+         await using (var db = await providerA.GetRequiredService<IDbContextFactory<BeskarFeatureFlagsDbContext>>().CreateDbContextAsync())
+         {
+            await db.Database.EnsureCreatedAsync();
+         }
+
+         var storeA = providerA.GetRequiredService<EfCoreFlagStore<BeskarFeatureFlagsDbContext>>();
+         var storeB = providerB.GetRequiredService<EfCoreFlagStore<BeskarFeatureFlagsDbContext>>();
+
+         await storeA.InitializeAsync();
+         await storeB.InitializeAsync();
+
+         await storeA.SetAsync(FlagDefinition.CreateBoolean("payments.v2", true));
+         await storeB.RefreshFromDatabaseAsync();
+
+         await storeA.SetAsync(FlagDefinition.CreateBoolean("payments.v2", false));
+         await storeA.SetGlobalKillSwitchAsync(true, FlagMutationContext.By("oncall", "Emergency freeze"));
+
+         await storeB.SetAsync(FlagDefinition.CreateValue("ui.banner", FlagValue.FromString("Welcome")));
+
+         var refreshed = await storeB.RefreshFromDatabaseAsync();
+
+         await Assert.That(refreshed).IsTrue();
+         await Assert.That(storeB.GetSnapshot().GlobalKillSwitchActive).IsTrue();
+         await Assert.That(storeB.TryGet("payments.v2", out var payments) && !payments!.Enabled).IsTrue();
+      }
+      finally
+      {
+         SqliteConnection.ClearAllPools();
+
+         if (File.Exists(dbPath))
+         {
+            File.Delete(dbPath);
+         }
+      }
+   }
+
+   [Test]
+   public async Task RemovingFlagInsertedByAnotherNodeDeletesRowAndNotifiesObservers()
+   {
+      var dbPath = Path.Combine(Path.GetTempPath(), $"beskar-ff-ef-remove-{Guid.NewGuid():N}.db");
+
+      try
+      {
+         var connStr = $"Data Source={dbPath}";
+         var observerB = new RecordingEfChangeObserver();
+
+         var servicesA = new ServiceCollection();
+         servicesA.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite(connStr));
+         servicesA.AddBeskarFeatureFlags().UseEfCoreStore<BeskarFeatureFlagsDbContext>();
+
+         var servicesB = new ServiceCollection();
+         servicesB.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite(connStr));
+         servicesB.AddBeskarFeatureFlags()
+            .AddChangeObserver(observerB)
+            .UseEfCoreStore<BeskarFeatureFlagsDbContext>();
+
+         await using var providerA = servicesA.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+         await using var providerB = servicesB.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+         await using (var db = await providerA.GetRequiredService<IDbContextFactory<BeskarFeatureFlagsDbContext>>().CreateDbContextAsync())
+         {
+            await db.Database.EnsureCreatedAsync();
+         }
+
+         var storeA = providerA.GetRequiredService<EfCoreFlagStore<BeskarFeatureFlagsDbContext>>();
+         var storeB = providerB.GetRequiredService<EfCoreFlagStore<BeskarFeatureFlagsDbContext>>();
+
+         await storeA.InitializeAsync();
+         await storeB.InitializeAsync();
+
+         await storeA.SetAsync(FlagDefinition.CreateBoolean("legacy.feature", true));
+
+         var removed = await storeB.RemoveAsync("legacy.feature", FlagMutationContext.By("admin", "Retire flag"));
+
+         await Assert.That(removed).IsTrue();
+         await Assert.That(await storeB.FindInDatabaseAsync("legacy.feature")).IsNull();
+         await Assert.That(observerB.Events.Any(static e => e.Kind == FlagChangeKind.Deleted && e.FlagKey == "legacy.feature")).IsTrue();
+      }
+      finally
+      {
+         SqliteConnection.ClearAllPools();
+
+         if (File.Exists(dbPath))
+         {
+            File.Delete(dbPath);
+         }
+      }
+   }
+
+   [Test]
+   public async Task EnvironmentOverridesRemainActiveWhenEfCoreStoreIsRegisteredAfterwards()
+   {
+      var dbPath = Path.Combine(Path.GetTempPath(), $"beskar-ff-ef-env-{Guid.NewGuid():N}.db");
+      var envPrefix = $"BESKAR_EF_ENV_{Guid.NewGuid():N}_";
+
+      try
+      {
+         Environment.SetEnvironmentVariable($"{envPrefix}BILLING__ENABLED", "false");
+         Environment.SetEnvironmentVariable($"{envPrefix}GLOBAL_KILL_SWITCH", "true");
+
+         var services = new ServiceCollection();
+         services.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite($"Data Source={dbPath}"));
+         services.AddBeskarFeatureFlags()
+            .UseEnvironmentOverrides(envPrefix)
+            .UseEfCoreStore<BeskarFeatureFlagsDbContext>();
+
+         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+         await using (var db = await provider.GetRequiredService<IDbContextFactory<BeskarFeatureFlagsDbContext>>().CreateDbContextAsync())
+         {
+            await db.Database.EnsureCreatedAsync();
+         }
+
+         var store = provider.GetRequiredService<EfCoreFlagStore<BeskarFeatureFlagsDbContext>>();
+         var evaluator = provider.GetRequiredService<IFlagEvaluator>();
+
+         await store.InitializeAsync();
+         await store.SetAsync(FlagDefinition.CreateBoolean("billing.enabled", true));
+
+         await Assert.That(evaluator.IsGlobalKillSwitchActive).IsTrue();
+         await Assert.That(evaluator.EvaluateBool("billing.enabled").Value).IsFalse();
+      }
+      finally
+      {
+         Environment.SetEnvironmentVariable($"{envPrefix}BILLING__ENABLED", null);
+         Environment.SetEnvironmentVariable($"{envPrefix}GLOBAL_KILL_SWITCH", null);
+         SqliteConnection.ClearAllPools();
+
+         if (File.Exists(dbPath))
+         {
+            File.Delete(dbPath);
+         }
+      }
+   }
+
+   [Test]
+   public async Task CustomTableOptionsAreRespectedAcrossIndependentBeskarFeatureFlagsDbContexts()
+   {
+      var dbPathA = Path.Combine(Path.GetTempPath(), $"beskar-ff-ef-tbl-a-{Guid.NewGuid():N}.db");
+      var dbPathB = Path.Combine(Path.GetTempPath(), $"beskar-ff-ef-tbl-b-{Guid.NewGuid():N}.db");
+
+      try
+      {
+         var servicesA = new ServiceCollection();
+         servicesA.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite($"Data Source={dbPathA}"));
+         servicesA.AddBeskarFeatureFlags().UseEfCoreStore<BeskarFeatureFlagsDbContext>();
+
+         var servicesB = new ServiceCollection();
+         servicesB.AddDbContextFactory<BeskarFeatureFlagsDbContext>(o => o.UseSqlite($"Data Source={dbPathB}"));
+         servicesB.AddBeskarFeatureFlags()
+            .UseEfCoreStore<BeskarFeatureFlagsDbContext>(o =>
+            {
+               o.FlagsTableName = "tenant_custom_flags";
+               o.StateTableName = "tenant_custom_state";
+            });
+
+         await using var providerA = servicesA.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+         await using var providerB = servicesB.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+         await using var dbA = await providerA.GetRequiredService<IDbContextFactory<BeskarFeatureFlagsDbContext>>().CreateDbContextAsync();
+         await using var dbB = await providerB.GetRequiredService<IDbContextFactory<BeskarFeatureFlagsDbContext>>().CreateDbContextAsync();
+
+         await Assert.That(dbA.Model.FindEntityType(typeof(FlagRecordEntity))!.GetTableName()).IsEqualTo("beskar_flags");
+         await Assert.That(dbB.Model.FindEntityType(typeof(FlagRecordEntity))!.GetTableName()).IsEqualTo("tenant_custom_flags");
+         await Assert.That(dbB.Model.FindEntityType(typeof(FlagSystemStateEntity))!.GetTableName()).IsEqualTo("tenant_custom_state");
+      }
+      finally
+      {
+         SqliteConnection.ClearAllPools();
+
+         if (File.Exists(dbPathA))
+         {
+            File.Delete(dbPathA);
+         }
+
+         if (File.Exists(dbPathB))
+         {
+            File.Delete(dbPathB);
          }
       }
    }

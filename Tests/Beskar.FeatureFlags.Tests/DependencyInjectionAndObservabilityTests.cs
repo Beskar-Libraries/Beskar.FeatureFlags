@@ -410,4 +410,82 @@ public sealed class DependencyInjectionAndObservabilityTests
          }
       }
    }
+
+   [Test]
+   public async Task EnvironmentOverridesRemainActiveWhenJsonFileStoreIsConfiguredAfterwards()
+   {
+      var tempDir = Path.Combine(Path.GetTempPath(), $"beskar-ff-env-order-{Guid.NewGuid():N}");
+      var filePath = Path.Combine(tempDir, "flags.json");
+      var envPrefix = $"BESKAR_ORDER_{Guid.NewGuid():N}_";
+
+      try
+      {
+         Environment.SetEnvironmentVariable($"{envPrefix}CHECKOUT__ENABLED", "false");
+         Environment.SetEnvironmentVariable($"{envPrefix}GLOBAL_KILL_SWITCH", "true");
+
+         var services = new ServiceCollection();
+         services.AddBeskarFeatureFlags()
+            .UseEnvironmentOverrides(envPrefix)
+            .UseJsonFileStore(filePath, o => o.WatchForExternalChanges = false);
+
+         await using var provider = services.BuildServiceProvider(
+            new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+         var store = provider.GetRequiredService<IMutableFlagStore>();
+         var evaluator = provider.GetRequiredService<IFlagEvaluator>();
+
+         await store.SetAsync(FlagDefinition.CreateBoolean("checkout.enabled", true));
+
+         await Assert.That(evaluator.IsGlobalKillSwitchActive).IsTrue();
+         await Assert.That(evaluator.EvaluateBool("checkout.enabled").Value).IsFalse();
+      }
+      finally
+      {
+         Environment.SetEnvironmentVariable($"{envPrefix}CHECKOUT__ENABLED", null);
+         Environment.SetEnvironmentVariable($"{envPrefix}GLOBAL_KILL_SWITCH", null);
+
+         if (Directory.Exists(tempDir))
+         {
+            Directory.Delete(tempDir, recursive: true);
+         }
+      }
+   }
+
+   [Test]
+   [Timeout(5000)]
+   public async Task RepeatedAddBeskarFeatureFlagsCallsDoNotDuplicateStreamEvents(CancellationToken ct)
+   {
+      var services = new ServiceCollection();
+      services.AddBeskarFeatureFlags();
+      services.AddBeskarFeatureFlags();
+
+      await using var provider = services.BuildServiceProvider(
+         new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+      var store = provider.GetRequiredService<IMutableFlagStore>();
+      var stream = provider.GetRequiredService<IFlagChangeStream>();
+      var hub = provider.GetRequiredService<FlagChangeHub>();
+
+      var enumerator = stream.WatchAsync(null, ct).GetAsyncEnumerator(ct);
+      var firstMove = enumerator.MoveNextAsync().AsTask();
+
+      while (hub.SubscriberCount == 0)
+      {
+         await Task.Yield();
+      }
+
+      await store.SetAsync(FlagDefinition.CreateBoolean("mod.first", true), ct: ct);
+      await store.SetAsync(FlagDefinition.CreateBoolean("mod.second", true), ct: ct);
+
+      await Assert.That(await firstMove).IsTrue();
+      var firstEvent = enumerator.Current;
+
+      await Assert.That(await enumerator.MoveNextAsync()).IsTrue();
+      var secondEvent = enumerator.Current;
+
+      await enumerator.DisposeAsync();
+
+      await Assert.That(firstEvent.FlagKey).IsEqualTo("mod.first");
+      await Assert.That(secondEvent.FlagKey).IsEqualTo("mod.second");
+   }
 }

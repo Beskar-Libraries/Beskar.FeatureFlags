@@ -269,4 +269,95 @@ public sealed class StoresAndCodecEdgeCaseTests
          Environment.SetEnvironmentVariable($"{envPrefix}GLOBAL_KILL_SWITCH", null);
       }
    }
+
+   [Test]
+   public async Task JsonCodecRejectsMismatchedTokenTypesWithoutThrowing()
+   {
+      var nonStringKey = Encoding.UTF8.GetBytes("""{"key":123,"enabled":true}""");
+      var fractionalVersion = Encoding.UTF8.GetBytes("""{"key":"demo.flag","version":1.5}""");
+      var badSnapshot = Encoding.UTF8.GetBytes("""{"globalKillSwitch":false,"flags":[{"key":123}]}""");
+
+      await Assert.That(FlagJsonCodec.TryDeserializeDefinition(nonStringKey, out var parsedKey)).IsFalse();
+      await Assert.That(parsedKey).IsNull();
+
+      await Assert.That(FlagJsonCodec.TryDeserializeDefinition(fractionalVersion, out var parsedVer)).IsFalse();
+      await Assert.That(parsedVer).IsNull();
+
+      await Assert.That(FlagJsonCodec.TryDeserializeSnapshotDocument(badSnapshot, out _, out _)).IsFalse();
+   }
+
+   [Test]
+   public async Task JsonCodecIgnoresMismatchedContainerValuesWithoutCorruptingSiblingFields()
+   {
+      var payload = Encoding.UTF8.GetBytes("""
+         {
+            "key": "safety.gate",
+            "namespace": "prod",
+            "valueKind": "Boolean",
+            "enabled": true,
+            "tags": { "enabled": false },
+            "killSwitchActive": true
+         }
+         """);
+
+      var ok = FlagJsonCodec.TryDeserializeDefinition(payload, out var def);
+
+      await Assert.That(ok).IsTrue();
+      await Assert.That(def).IsNotNull();
+      await Assert.That(def!.Enabled).IsTrue();
+      await Assert.That(def.KillSwitchActive).IsTrue();
+   }
+
+   [Test]
+   public async Task JsonCodecPreservesShorthandValueKindRegardlessOfPropertyOrder()
+   {
+      var reorderedJson = Encoding.UTF8.GetBytes("""
+         {
+            "key": "pricing.fee",
+            "fallthroughValue": 12.75,
+            "valueKind": "Decimal",
+            "enabled": true
+         }
+         """);
+
+      var ok = FlagJsonCodec.TryDeserializeDefinition(reorderedJson, out var def);
+
+      await Assert.That(ok).IsTrue();
+      await Assert.That(def).IsNotNull();
+      await Assert.That(def!.FallthroughValue).IsEqualTo(FlagValue.FromDecimal(12.75m));
+   }
+
+   [Test]
+   public async Task JsonFileStorePersistsMutationToDiskEvenWhenObserverThrows()
+   {
+      var tempDir = Path.Combine(Path.GetTempPath(), $"beskar-ff-throw-{Guid.NewGuid():N}");
+      var filePath = Path.Combine(tempDir, "flags.json");
+
+      try
+      {
+         var failingObserver = new ThrowingChangeObserver { ShouldThrow = true };
+
+         using var store = new JsonFileFlagStore(
+            new JsonFileFlagStoreOptions { FilePath = filePath, WatchForExternalChanges = false },
+            observers: [failingObserver]);
+
+         await Assert.That(async () => await store.SetAsync(FlagDefinition.CreateBoolean("durable.flag", true)))
+            .Throws<InvalidOperationException>();
+
+         using var reopened = new JsonFileFlagStore(
+            new JsonFileFlagStoreOptions { FilePath = filePath, WatchForExternalChanges = false });
+
+         var existsInMemory = store.TryGet("durable.flag", out _);
+         var existsOnDisk = reopened.TryGet("durable.flag", out _);
+
+         await Assert.That(existsOnDisk).IsEqualTo(existsInMemory);
+      }
+      finally
+      {
+         if (Directory.Exists(tempDir))
+         {
+            Directory.Delete(tempDir, recursive: true);
+         }
+      }
+   }
 }

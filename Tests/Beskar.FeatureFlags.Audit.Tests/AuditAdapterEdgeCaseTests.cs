@@ -3,6 +3,7 @@ using Beskar.Audit.DependencyInjection;
 using Beskar.Audit.Sinks.DependencyInjection;
 using Beskar.Audit.Sinks.Memory;
 using Beskar.FeatureFlags.Audit.DependencyInjection;
+using Beskar.FeatureFlags.Audit.Tests.Fixtures;
 using Beskar.FeatureFlags.Contracts.Enums;
 using Beskar.FeatureFlags.Contracts.Interfaces;
 using Beskar.FeatureFlags.Contracts.Models;
@@ -110,5 +111,57 @@ public sealed class AuditAdapterEdgeCaseTests
       await Assert.That(records[1].Message).IsEqualTo("[Updated] a.b");
       await Assert.That(records[2].Message).IsEqualTo("[GlobalKillSwitchToggled] *");
       await Assert.That(records[3].Message).IsEqualTo("[Deleted] a.b");
+   }
+
+   [Test]
+   public async Task KillingEnabledByDefaultFeatureFlagDisablesFeatureAndRecordsAudit()
+   {
+      var services = new ServiceCollection();
+
+      services.AddBeskarAudit()
+         .AddInMemorySink();
+
+      services.AddBeskarFeatureFlags()
+         .AddFlagSet<ReleaseSafetyFlags>()
+         .UseBeskarAudit();
+
+      await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+      var store = provider.GetRequiredService<IMutableFlagStore>();
+      var flags = provider.GetRequiredService<ReleaseSafetyFlags>();
+      var sink = provider.GetRequiredService<InMemoryAuditSink>();
+
+      await ReleaseSafetyFlags.Catalog.SeedMissingDefaultsAsync(store);
+      await Assert.That(flags.IsExpressCheckoutEnabled()).IsTrue();
+
+      await ReleaseSafetyFlags.Ops.KillIsExpressCheckoutEnabledAsync(store, active: true, FlagMutationContext.By("oncall", "Payment errors"));
+
+      var eval = flags.EvaluateIsExpressCheckoutEnabled();
+      await Assert.That(eval.Reason).IsEqualTo(FlagEvaluationReason.KillSwitch);
+      await Assert.That(eval.Value).IsFalse();
+      await Assert.That(sink.Snapshot().Any(static r => r.EventCode == "flag.kill_switch.activated")).IsTrue();
+   }
+
+   [Test]
+   public async Task LiveConfigNumericBoundsClampNonFiniteValuesSafely()
+   {
+      var services = new ServiceCollection();
+
+      services.AddBeskarFeatureFlags()
+         .AddFlagSet<ReleaseSafetyFlags>();
+
+      await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+      var store = provider.GetRequiredService<IMutableFlagStore>();
+      var flags = provider.GetRequiredService<ReleaseSafetyFlags>();
+
+      await ReleaseSafetyFlags.Catalog.SeedMissingDefaultsAsync(store);
+      await ReleaseSafetyFlags.Ops.SetSamplingRatioAsync(store, double.NaN);
+
+      var ratio = flags.SamplingRatio();
+
+      await Assert.That(double.IsFinite(ratio)).IsTrue();
+      await Assert.That(ratio).IsGreaterThanOrEqualTo(0.0d);
+      await Assert.That(ratio).IsLessThanOrEqualTo(1.0d);
    }
 }

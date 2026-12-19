@@ -266,4 +266,77 @@ public sealed class EvaluatorEdgeCaseTests
       await Assert.That(evaluator.EvaluateDateTimeOffset("only.string", DateTimeOffset.UnixEpoch).Reason).IsEqualTo(FlagEvaluationReason.TypeMismatch);
       await Assert.That(evaluator.EvaluateJson("only.bool", "{}").Reason).IsEqualTo(FlagEvaluationReason.TypeMismatch);
    }
+
+   [Test]
+   public async Task NumericComparisonOperatorsRejectNaNContextValues()
+   {
+      var store = new InMemoryFlagStore();
+      var evaluator = new FlagEvaluator(store);
+
+      await store.SetAsync(new FlagDefinition
+      {
+         Key = "risk.fast-track",
+         ValueKind = FlagValueKind.Boolean,
+         Enabled = true,
+         OffValue = FlagValue.False,
+         FallthroughValue = FlagValue.False,
+         Rules =
+         [
+            new FlagRule
+            {
+               Id = "low-risk-lt",
+               ServeValue = FlagValue.True,
+               Conditions = [FlagCondition.LessThan("riskScore", "10")]
+            },
+            new FlagRule
+            {
+               Id = "low-risk-lte",
+               ServeValue = FlagValue.True,
+               Conditions = [FlagCondition.LessThanOrEqual("age", "18")]
+            }
+         ]
+      });
+
+      var nanRiskContext = FlagContext.ForUser("u-nan").WithAttribute("riskScore", "NaN");
+      var nanAgeContext = FlagContext.ForUser("u-nan-age").WithAttribute("age", "NaN");
+
+      var ltResult = evaluator.EvaluateBool("risk.fast-track", false, nanRiskContext);
+      var lteResult = evaluator.EvaluateBool("risk.fast-track", false, nanAgeContext);
+
+      await Assert.That(ltResult.Value).IsFalse();
+      await Assert.That(ltResult.Reason).IsEqualTo(FlagEvaluationReason.Fallthrough);
+      await Assert.That(lteResult.Value).IsFalse();
+      await Assert.That(lteResult.Reason).IsEqualTo(FlagEvaluationReason.Fallthrough);
+   }
+
+   [Test]
+   public async Task SemVerConditionsComparePreReleaseNumericIdentifiersCorrectly()
+   {
+      var store = new InMemoryFlagStore();
+      var evaluator = new FlagEvaluator(store);
+
+      await store.SetAsync(new FlagDefinition
+      {
+         Key = "mobile.beta-feature",
+         ValueKind = FlagValueKind.Boolean,
+         Enabled = true,
+         OffValue = FlagValue.False,
+         FallthroughValue = FlagValue.False,
+         Rules =
+         [
+            new FlagRule
+            {
+               Id = "beta-2-or-higher",
+               ServeValue = FlagValue.True,
+               Conditions = [FlagCondition.SemVerAtLeast("version", "2.0.0-beta.2")]
+            }
+         ]
+      });
+
+      var beta10 = new FlagContext { UserId = "u-1", AppVersion = "2.0.0-beta.10" };
+      var eval = evaluator.EvaluateBool("mobile.beta-feature", false, beta10);
+
+      await Assert.That(eval.Value).IsTrue();
+      await Assert.That(eval.Reason).IsEqualTo(FlagEvaluationReason.RuleMatch);
+   }
 }

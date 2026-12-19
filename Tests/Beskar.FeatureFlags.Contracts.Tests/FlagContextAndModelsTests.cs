@@ -98,4 +98,37 @@ public sealed class FlagContextAndModelsTests
       await Assert.That(snap.TryGet("feat.alpha".AsSpan(), out var found) && found is not null).IsTrue();
       await Assert.That(snap.Count).IsEqualTo(1);
    }
+
+   [Test]
+   public async Task FlagContextResolvesAttributesWithCustomDictionaryComparer()
+   {
+      var attributes = new Dictionary<string, string>(new TrimmingStringComparer())
+      {
+         ["plan"] = "enterprise",
+         ["tier"] = "gold"
+      };
+
+      var ctx = new FlagContext
+      {
+         UserId = "u-10",
+         Attributes = attributes
+      };
+
+      await Assert.That(ctx.TryGetAttribute("PLAN", out var plan) && plan.SequenceEqual("enterprise")).IsTrue();
+      await Assert.That(ctx.TryGetAttribute("tier", out var tier) && tier.SequenceEqual("gold")).IsTrue();
+      await Assert.That(ctx.TryGetAttribute("missing", out _)).IsFalse();
+   }
+
+   [Test]
+   public async Task FlagContextResolvesWellKnownKeysAddedViaWithAttributeWhenPropertyIsUnset()
+   {
+      var ctx = FlagContext.ForUser("u-10")
+         .WithAttribute("region", "eu-central")
+         .WithAttribute("env", "staging")
+         .WithAttribute("version", "2.4.0");
+
+      await Assert.That(ctx.TryGetAttribute("region", out var region) && region.SequenceEqual("eu-central")).IsTrue();
+      await Assert.That(ctx.TryGetAttribute("env", out var env) && env.SequenceEqual("staging")).IsTrue();
+      await Assert.That(ctx.TryGetAttribute("version", out var version) && version.SequenceEqual("2.4.0")).IsTrue();
+   }
 }
