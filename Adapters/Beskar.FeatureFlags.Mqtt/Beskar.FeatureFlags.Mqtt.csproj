@@ -20,6 +20,7 @@
 
    <ItemGroup>
       <InternalsVisibleTo Include="Beskar.FeatureFlags.Mqtt.Tests" />
+      <InternalsVisibleTo Include="Beskar.FeatureFlags.Mqtt.Benchmarks" />
    </ItemGroup>
 
 </Project>

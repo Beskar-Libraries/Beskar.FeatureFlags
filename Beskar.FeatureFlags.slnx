@@ -40,6 +40,23 @@
       <Project Path="Examples/Beskar.FeatureFlags.Example.Mqtt/Beskar.FeatureFlags.Example.Mqtt.csproj" />
       <Project Path="Examples/Beskar.FeatureFlags.Example.Audit/Beskar.FeatureFlags.Example.Audit.csproj" />
    </Folder>
-   <Folder Name="/Documentation/" />
-   <Folder Name="/Benchmarks/" />
+   <Folder Name="/Documentation/">
+      <File Path="Documentation/README.md" />
+   </Folder>
+   <Folder Name="/Documentation/Core/">
+      <File Path="Documentation/Core/Context-Streaming-And-Telemetry.md" />
+      <File Path="Documentation/Core/Source-Generator-And-FlagSets.md" />
+      <File Path="Documentation/Core/Stores-And-Layering.md" />
+      <File Path="Documentation/Core/Targeting-Rollouts-And-KillSwitches.md" />
+   </Folder>
+   <Folder Name="/Documentation/Adapters/">
+      <File Path="Documentation/Adapters/Audit.md" />
+      <File Path="Documentation/Adapters/EntityFrameworkCore.md" />
+      <File Path="Documentation/Adapters/Mqtt.md" />
+   </Folder>
+   <Folder Name="/Benchmarks/">
+      <Project Path="Benchmarks/Beskar.FeatureFlags.Benchmarks/Beskar.FeatureFlags.Benchmarks.csproj" />
+      <Project Path="Benchmarks/Beskar.FeatureFlags.EntityFrameworkCore.Benchmarks/Beskar.FeatureFlags.EntityFrameworkCore.Benchmarks.csproj" />
+      <Project Path="Benchmarks/Beskar.FeatureFlags.Mqtt.Benchmarks/Beskar.FeatureFlags.Mqtt.Benchmarks.csproj" />
+   </Folder>
 </Solution>
