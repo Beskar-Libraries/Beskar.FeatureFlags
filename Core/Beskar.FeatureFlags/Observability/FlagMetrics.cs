@@ -32,6 +32,8 @@ public sealed class FlagMetrics : IDisposable
       _mutationsCounter = _meter.CreateCounter<long>("beskar.feature_flags.mutations", unit: "{mutation}");
    }
 
+   internal Meter Meter => _meter;
+
    /// <summary>Records an evaluation outcome without allocations.</summary>
    public void RecordEvaluation(FlagEvaluationReason reason)
    {
