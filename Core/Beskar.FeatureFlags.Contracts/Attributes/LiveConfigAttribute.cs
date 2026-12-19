@@ -35,4 +35,7 @@ public sealed class LiveConfigAttribute : Attribute
 
    /// <summary>Optional tags attached to the config descriptor.</summary>
    public string[]? Tags { get; init; }
+
+   /// <summary>When <c>true</c> on a <see cref="string"/> config method, evaluates and stores the value as <c>FlagValueKind.Json</c>.</summary>
+   public bool IsJson { get; init; }
 }
