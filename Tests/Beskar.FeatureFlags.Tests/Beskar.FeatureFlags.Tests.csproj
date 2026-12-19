@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <OutputType>Exe</OutputType>
+      <IsTestProject>true</IsTestProject>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags.Contracts\Beskar.FeatureFlags.Contracts.csproj" />
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags\Beskar.FeatureFlags.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="TUnit" />
+   </ItemGroup>
+
+</Project>

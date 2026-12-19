@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <OutputType>Exe</OutputType>
+      <IsTestProject>true</IsTestProject>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags\Beskar.FeatureFlags.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.FeatureFlags.Mqtt\Beskar.FeatureFlags.Mqtt.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Networking.Transports.Memory" />
+      <PackageReference Include="TUnit" />
+   </ItemGroup>
+
+</Project>
