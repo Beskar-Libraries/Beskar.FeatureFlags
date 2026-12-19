@@ -56,6 +56,17 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
 
    private void WriteTypeDeclaration(ref CodeTextWriter writer)
    {
+      var containing = _spec.ContainingTypes;
+
+      for (var i = 0; i < containing.Length; i++)
+      {
+         ref readonly var parent = ref containing[i];
+
+         writer.WriteLineInterpolated(
+            $"{parent.Accessibility} {parent.Modifiers}partial {parent.TypeKeyword} {parent.TypeName}");
+         writer.OpenBody();
+      }
+
       writer.WriteLineInterpolated(
          $"{_spec.Accessibility} {_spec.Modifiers}partial {_spec.TypeKeyword} {_spec.TypeName} : IFlagSet<{_spec.TypeName}>");
 
@@ -69,6 +80,11 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
       WriteOpsClass(ref writer);
 
       writer.CloseBody();
+
+      for (var i = 0; i < containing.Length; i++)
+      {
+         writer.CloseBody();
+      }
    }
 
    private void WriteFieldsAndConstructor(ref CodeTextWriter writer)
@@ -499,7 +515,7 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
 
          if (member.ValueTypeKind == FlagValueTypeKind.Boolean && !member.IsLiveConfig)
          {
-            writer.WriteLine("return store.SetAsync(existing.WithEnabled(value), mutation, ct);");
+            writer.WriteLine("return store.SetAsync(existing.WithEnabled(value, clearFallthroughRollout: true), mutation, ct);");
          }
          else
          {
@@ -633,7 +649,7 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
       {
          "int" => ((int)bound).ToString(CultureInfo.InvariantCulture),
          "long" => ((long)bound).ToString(CultureInfo.InvariantCulture) + "L",
-         "decimal" => Convert.ToDecimal(bound, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + "m",
+         "decimal" => decimal.Parse(bound.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + "m",
          _ => bound.ToString("R", CultureInfo.InvariantCulture) + "d"
       };
 }

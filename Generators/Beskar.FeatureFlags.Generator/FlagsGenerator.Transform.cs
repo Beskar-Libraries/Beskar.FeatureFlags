@@ -35,6 +35,13 @@ public sealed partial class FlagsGenerator
          return diagnostics.Build();
       }
 
+      var containingTypes = CollectContainingTypes(typeSyntax, typeSymbol, diagnostics);
+
+      if (diagnostics.HasDiagnostics)
+      {
+         return diagnostics.Build();
+      }
+
       var flagSetAttr = context.Attributes[0];
       TryGetNamedString(flagSetAttr, "Prefix", out var prefix);
       TryGetNamedString(flagSetAttr, "Namespace", out var flagNamespace);
@@ -194,13 +201,14 @@ public sealed partial class FlagsGenerator
          ? null
          : typeSymbol.ContainingNamespace.ToDisplayString();
 
-      var hintName = BuildHintName(ns, typeSymbol.Name);
+      var hintName = BuildHintName(ns, containingTypes, typeSymbol.Name);
       var typeKeyword = ResolveTypeKeyword(typeSyntax);
       var modifiers = ResolveExtraModifiers(typeSyntax);
       var hasEvaluatorCtor = HasExistingEvaluatorConstructor(typeSymbol);
 
       var spec = new FlagSetSpec(
          Namespace: ns,
+         ContainingTypes: new SequenceArray<ContainingTypeSpec>(containingTypes),
          TypeName: typeSymbol.Name,
          TypeKeyword: typeKeyword,
          Accessibility: FormatAccessibility(typeSymbol.DeclaredAccessibility),
@@ -544,9 +552,11 @@ public sealed partial class FlagsGenerator
                return true;
             }
 
-            if (constant.Value is double dv && !double.IsNaN(dv) && !double.IsInfinity(dv))
+            if (constant.Value is double dv
+               && !double.IsNaN(dv)
+               && !double.IsInfinity(dv)
+               && decimal.TryParse(dv.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out var converted))
             {
-               var converted = Convert.ToDecimal(dv, CultureInfo.InvariantCulture);
                var formatted = converted.ToString(CultureInfo.InvariantCulture) + "m";
                defaultLiteral = formatted;
                defaultFlagValueExpr = $"FlagValue.FromDecimal({formatted})";
@@ -811,8 +821,69 @@ public sealed partial class FlagsGenerator
       return false;
    }
 
-   private static string BuildHintName(string? ns, string typeName)
-      => string.IsNullOrEmpty(ns)
-         ? $"{typeName}.Flags.g.cs"
-         : $"{ns}.{typeName}.Flags.g.cs";
+   private static ContainingTypeSpec[] CollectContainingTypes(
+      TypeDeclarationSyntax typeSyntax,
+      INamedTypeSymbol typeSymbol,
+      DiagnosticBuilder<FlagSetSpec> diagnostics)
+   {
+      var list = new List<ContainingTypeSpec>();
+      var parentNode = typeSyntax.Parent;
+      var parentSymbol = typeSymbol.ContainingType;
+
+      while (parentNode is TypeDeclarationSyntax parentSyntax && parentSymbol is not null)
+      {
+         if (!HasModifier(parentSyntax.Modifiers, SyntaxKind.PartialKeyword))
+         {
+            diagnostics.Add(
+               EnclosingTypeMustBePartialRule.Id,
+               parentSyntax.Identifier.GetLocation(),
+               parentSymbol.Name,
+               typeSymbol.Name);
+         }
+
+         list.Add(new ContainingTypeSpec(
+            Accessibility: FormatAccessibility(parentSymbol.DeclaredAccessibility),
+            Modifiers: ResolveEnclosingModifiers(parentSyntax),
+            TypeKeyword: ResolveTypeKeyword(parentSyntax),
+            TypeName: parentSymbol.Name));
+
+         parentNode = parentSyntax.Parent;
+         parentSymbol = parentSymbol.ContainingType;
+      }
+
+      list.Reverse();
+      return list.ToArray();
+   }
+
+   private static string ResolveEnclosingModifiers(TypeDeclarationSyntax syntax)
+   {
+      if (HasModifier(syntax.Modifiers, SyntaxKind.StaticKeyword))
+      {
+         return "static ";
+      }
+
+      return ResolveExtraModifiers(syntax);
+   }
+
+   private static string BuildHintName(string? ns, ContainingTypeSpec[] containingTypes, string typeName)
+   {
+      var sb = new StringBuilder();
+
+      if (!string.IsNullOrEmpty(ns))
+      {
+         sb.Append(ns);
+         sb.Append('.');
+      }
+
+      for (var i = 0; i < containingTypes.Length; i++)
+      {
+         sb.Append(containingTypes[i].TypeName);
+         sb.Append('.');
+      }
+
+      sb.Append(typeName);
+      sb.Append(".Flags.g.cs");
+
+      return sb.ToString();
+   }
 }

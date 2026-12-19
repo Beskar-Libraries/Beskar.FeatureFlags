@@ -4,6 +4,7 @@ namespace Beskar.FeatureFlags.Generator.Models;
 
 internal readonly record struct FlagSetSpec(
    string? Namespace,
+   SequenceArray<ContainingTypeSpec> ContainingTypes,
    string TypeName,
    string TypeKeyword,
    string Accessibility,

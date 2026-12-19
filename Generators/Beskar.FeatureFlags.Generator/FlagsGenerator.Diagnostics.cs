@@ -70,6 +70,14 @@ public sealed partial class FlagsGenerator
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true);
 
+   internal static readonly DiagnosticDescriptor EnclosingTypeMustBePartialRule = new(
+      id: "BF0009",
+      title: "Enclosing type of nested flag set must be partial",
+      messageFormat: "Enclosing type '{0}' of nested [FlagSet] '{1}' must be declared partial",
+      category: DiagnosticsCategory,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true);
+
    private static readonly Dictionary<string, DiagnosticDescriptor> DiagnosticsMap = new(StringComparer.Ordinal)
    {
       [MustBePartialRule.Id] = MustBePartialRule,
@@ -79,6 +87,7 @@ public sealed partial class FlagsGenerator
       [InvalidDefaultValueRule.Id] = InvalidDefaultValueRule,
       [InvalidMethodSignatureRule.Id] = InvalidMethodSignatureRule,
       [InvalidBoundsRule.Id] = InvalidBoundsRule,
-      [ConflictingAttributesRule.Id] = ConflictingAttributesRule
+      [ConflictingAttributesRule.Id] = ConflictingAttributesRule,
+      [EnclosingTypeMustBePartialRule.Id] = EnclosingTypeMustBePartialRule
    };
 }

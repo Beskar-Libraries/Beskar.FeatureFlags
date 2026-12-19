@@ -130,7 +130,7 @@ For every `[FlagSet]` partial type it generates:
 - `Create(IFlagEvaluator)` (`IFlagSet<TSelf>`) — reflection-free NativeAOT factory.
 - `<Name>(ctx)` and `Evaluate<Name>(ctx)` — typed evaluation with numeric/`TimeSpan` bounds clamping and zero-reflection enum parsing.
 - `Ops.Set<Name>Async`, `Ops.Kill<Name>Async`, and `Ops.Rollout<Name>Async`.
-- Compile-time diagnostics **`BF0001`–`BF0008`** catching non-partial containers, duplicate/invalid keys, unsupported types, bad defaults, invalid bounds, and conflicting attributes.
+- Compile-time diagnostics **`BF0001`–`BF0009`** catching non-partial containers/enclosing types, duplicate/invalid keys, unsupported types, bad defaults, invalid bounds, and conflicting attributes.
 
 ---
 
