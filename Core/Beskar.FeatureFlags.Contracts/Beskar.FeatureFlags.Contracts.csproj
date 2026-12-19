@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.FeatureFlags.Contracts</Title>
+      <Description>Zero-reflection contracts, attributes, enums, models, and interfaces for Beskar.FeatureFlags feature flags and live configuration.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Memory" />
+      <PackageReference Include="Beskar.Memory.Code.EnumGenerator" PrivateAssets="analyzers;build;buildTransitive" />
+      <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+   </ItemGroup>
+
+</Project>

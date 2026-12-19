@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.FeatureFlags.EntityFrameworkCore</Title>
+      <Description>Entity Framework Core persistence adapter for Beskar.FeatureFlags combining durable relational storage across any EF Core provider with lock-free in-memory FrozenDictionary evaluation.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags\Beskar.FeatureFlags.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Microsoft.EntityFrameworkCore" />
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <InternalsVisibleTo Include="Beskar.FeatureFlags.EntityFrameworkCore.Tests" />
+   </ItemGroup>
+
+</Project>

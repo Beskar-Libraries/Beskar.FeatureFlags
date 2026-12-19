@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.FeatureFlags.Mqtt</Title>
+      <Description>Sub-millisecond cluster synchronization adapter for Beskar.FeatureFlags using retained MQTT v5.0 topics over Beskar.Mqtt with optional HMAC-SHA256 update verification.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags\Beskar.FeatureFlags.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Memory" />
+      <PackageReference Include="Beskar.Mqtt.Client" />
+      <PackageReference Include="Beskar.Mqtt.Server" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <InternalsVisibleTo Include="Beskar.FeatureFlags.Mqtt.Tests" />
+   </ItemGroup>
+
+</Project>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <Title>Beskar.FeatureFlags.Audit</Title>
+      <Description>Automatic Beskar.Audit integration adapter for Beskar.FeatureFlags logging every flag mutation, rollout update, and kill-switch toggle with cryptographic audit trails.</Description>
+      <IsPackable>true</IsPackable>
+      <GenerateDocumentationFile>true</GenerateDocumentationFile>
+      <IsAotCompatible>true</IsAotCompatible>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags.Contracts\Beskar.FeatureFlags.Contracts.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="Beskar.Audit.Contracts" />
+      <PackageReference Include="Beskar.Memory" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <InternalsVisibleTo Include="Beskar.FeatureFlags.Audit.Tests" />
+   </ItemGroup>
+
+</Project>
