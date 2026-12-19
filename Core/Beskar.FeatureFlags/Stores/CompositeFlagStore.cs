@@ -13,8 +13,7 @@ public sealed class CompositeFlagStore : IFlagStore
    private readonly Lock _mergeLock = new();
    private readonly TimeProvider _timeProvider;
 
-   private FlagSnapshot _cachedSnapshot = FlagSnapshot.Empty;
-   private long[] _lastLayerVersions;
+   private CompositeSnapshotCacheEntry _cache;
    private long _mergedVersion;
 
    /// <summary>Initializes a new <see cref="CompositeFlagStore"/> where earlier stores in <paramref name="layers"/> take precedence over later ones.</summary>
@@ -31,12 +30,15 @@ public sealed class CompositeFlagStore : IFlagStore
 
       Name = name;
       _timeProvider = timeProvider ?? TimeProvider.System;
-      _lastLayerVersions = new long[_layers.Length];
 
-      for (var i = 0; i < _lastLayerVersions.Length; i++)
+      var initialVersions = new long[_layers.Length];
+
+      for (var i = 0; i < initialVersions.Length; i++)
       {
-         _lastLayerVersions[i] = -1;
+         initialVersions[i] = -1;
       }
+
+      _cache = new CompositeSnapshotCacheEntry(FlagSnapshot.Empty, initialVersions);
    }
 
    /// <inheritdoc />
@@ -45,16 +47,18 @@ public sealed class CompositeFlagStore : IFlagStore
    /// <inheritdoc />
    public FlagSnapshot GetSnapshot()
    {
-      if (IsCacheCurrent())
+      var current = Volatile.Read(ref _cache);
+
+      if (IsCacheCurrent(current.LayerVersions))
       {
-         return Volatile.Read(ref _cachedSnapshot);
+         return current.Snapshot;
       }
 
       lock (_mergeLock)
       {
-         if (IsCacheCurrent())
+         if (IsCacheCurrent(_cache.LayerVersions))
          {
-            return _cachedSnapshot;
+            return _cache.Snapshot;
          }
 
          var merged = new Dictionary<string, FlagDefinition>(StringComparer.Ordinal);
@@ -78,14 +82,14 @@ public sealed class CompositeFlagStore : IFlagStore
          }
 
          _mergedVersion++;
+
          var next = new FlagSnapshot(
             _mergedVersion,
             anyGlobalKill,
             merged.ToFrozenDictionary(StringComparer.Ordinal),
             _timeProvider.GetUtcNow());
 
-         _lastLayerVersions = versions;
-         Volatile.Write(ref _cachedSnapshot, next);
+         Volatile.Write(ref _cache, new CompositeSnapshotCacheEntry(next, versions));
 
          return next;
       }
@@ -95,10 +99,8 @@ public sealed class CompositeFlagStore : IFlagStore
    public bool TryGet(string flagKey, out FlagDefinition? definition)
       => GetSnapshot().TryGet(flagKey, out definition);
 
-   private bool IsCacheCurrent()
+   private bool IsCacheCurrent(long[] versions)
    {
-      var versions = Volatile.Read(ref _lastLayerVersions);
-
       for (var i = 0; i < _layers.Length; i++)
       {
          if (_layers[i].GetSnapshot().Version != versions[i])

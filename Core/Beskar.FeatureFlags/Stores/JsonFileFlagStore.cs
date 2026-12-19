@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Beskar.FeatureFlags.Contracts.Interfaces;
 using Beskar.FeatureFlags.Contracts.Models;
 using Beskar.FeatureFlags.Observability;
@@ -19,6 +20,7 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
    private readonly string _fullPath;
    private readonly string _fileName;
 
+   private byte[]? _lastPersistedSha256;
    private int _suppressWatcherCount;
    private int _disposed;
 
@@ -46,7 +48,10 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
 
       if (File.Exists(_fullPath))
       {
-         ReloadFromDiskInternalAsync(FlagMutationContext.By("file", "Initial file load", "file"), CancellationToken.None)
+         ReloadFromDiskInternalAsync(
+               FlagMutationContext.By("file", "Initial file load", "file"),
+               skipIfMatchingLastSelfWrite: false,
+               CancellationToken.None)
             .AsTask()
             .GetAwaiter()
             .GetResult();
@@ -95,7 +100,10 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
 
    /// <summary>Explicitly reloads the JSON file from disk and swaps the in-memory snapshot atomically.</summary>
    public ValueTask<bool> ReloadFromDiskAsync(CancellationToken ct = default)
-      => ReloadFromDiskInternalAsync(FlagMutationContext.By("file", "Explicit disk reload", "file"), ct);
+      => ReloadFromDiskInternalAsync(
+         FlagMutationContext.By("file", "Explicit disk reload", "file"),
+         skipIfMatchingLastSelfWrite: false,
+         ct);
 
    /// <inheritdoc />
    public async ValueTask<FlagDefinition> SetAsync(
@@ -103,8 +111,9 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      var updated = await _inner.SetAsync(definition, mutation, ct).ConfigureAwait(false);
+      var (updated, change) = _inner.CommitSet(definition, mutation);
       PersistCurrentSnapshot();
+      await _inner.PublishChangeAsync(change, ct).ConfigureAwait(false);
       return updated;
    }
 
@@ -114,14 +123,16 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      var removed = await _inner.RemoveAsync(flagKey, mutation, ct).ConfigureAwait(false);
+      var (removed, change) = _inner.CommitRemove(flagKey, mutation);
 
-      if (removed)
+      if (!removed || change is null)
       {
-         PersistCurrentSnapshot();
+         return false;
       }
 
-      return removed;
+      PersistCurrentSnapshot();
+      await _inner.PublishChangeAsync(change, ct).ConfigureAwait(false);
+      return true;
    }
 
    /// <inheritdoc />
@@ -132,13 +143,15 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      var updated = await _inner.SetKillSwitchAsync(flagKey, active, killSwitchValue, mutation, ct).ConfigureAwait(false);
+      var (updated, change) = _inner.CommitSetKillSwitch(flagKey, active, killSwitchValue, mutation);
 
-      if (updated is not null)
+      if (updated is null || change is null)
       {
-         PersistCurrentSnapshot();
+         return null;
       }
 
+      PersistCurrentSnapshot();
+      await _inner.PublishChangeAsync(change, ct).ConfigureAwait(false);
       return updated;
    }
 
@@ -148,8 +161,9 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      await _inner.SetGlobalKillSwitchAsync(active, mutation, ct).ConfigureAwait(false);
+      var change = _inner.CommitSetGlobalKillSwitch(active, mutation);
       PersistCurrentSnapshot();
+      await _inner.PublishChangeAsync(change, ct).ConfigureAwait(false);
    }
 
    /// <inheritdoc />
@@ -160,13 +174,15 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      var updated = await _inner.SetPercentageRolloutAsync(flagKey, percentage, bucketAttribute, mutation, ct).ConfigureAwait(false);
+      var (updated, change) = _inner.CommitSetPercentageRollout(flagKey, percentage, bucketAttribute, mutation);
 
-      if (updated is not null)
+      if (updated is null || change is null)
       {
-         PersistCurrentSnapshot();
+         return null;
       }
 
+      PersistCurrentSnapshot();
+      await _inner.PublishChangeAsync(change, ct).ConfigureAwait(false);
       return updated;
    }
 
@@ -177,8 +193,9 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      await _inner.ReplaceAllAsync(definitions, globalKillSwitchActive, mutation, ct).ConfigureAwait(false);
+      var change = _inner.CommitReplaceAll(definitions, globalKillSwitchActive, mutation);
       PersistCurrentSnapshot();
+      await _inner.PublishChangeAsync(change, ct).ConfigureAwait(false);
    }
 
    /// <inheritdoc />
@@ -203,17 +220,18 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
 
    private void PersistCurrentSnapshot()
    {
-      var bytes = FlagJsonCodec.SerializeSnapshot(_inner.GetSnapshot(), indented: true);
       var tempPath = _fullPath + ".tmp";
 
       lock (_fileIoLock)
       {
+         var bytes = FlagJsonCodec.SerializeSnapshot(_inner.GetSnapshot(), indented: true);
          Interlocked.Increment(ref _suppressWatcherCount);
 
          try
          {
             File.WriteAllBytes(tempPath, bytes);
             File.Move(tempPath, _fullPath, overwrite: true);
+            _lastPersistedSha256 = SHA256.HashData(bytes);
          }
          finally
          {
@@ -222,9 +240,13 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
       }
    }
 
-   private async ValueTask<bool> ReloadFromDiskInternalAsync(FlagMutationContext mutation, CancellationToken ct)
+   private async ValueTask<bool> ReloadFromDiskInternalAsync(
+      FlagMutationContext mutation,
+      bool skipIfMatchingLastSelfWrite,
+      CancellationToken ct)
    {
       byte[]? bytes = null;
+      var totalRead = 0;
 
       lock (_fileIoLock)
       {
@@ -239,7 +261,7 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
             {
                using var stream = new FileStream(_fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                bytes = new byte[stream.Length];
-               var totalRead = 0;
+               totalRead = 0;
 
                while (totalRead < bytes.Length)
                {
@@ -260,14 +282,25 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
                Thread.Sleep(15);
             }
          }
+
+         if (bytes is null || totalRead == 0)
+         {
+            return false;
+         }
+
+         if (skipIfMatchingLastSelfWrite && _lastPersistedSha256 is not null)
+         {
+            Span<byte> digest = stackalloc byte[32];
+            SHA256.HashData(bytes.AsSpan(0, totalRead), digest);
+
+            if (CryptographicOperations.FixedTimeEquals(digest, _lastPersistedSha256))
+            {
+               return false;
+            }
+         }
       }
 
-      if (bytes is null || bytes.Length == 0)
-      {
-         return false;
-      }
-
-      if (!FlagJsonCodec.TryDeserializeSnapshotDocument(bytes, out var globalKill, out var definitions))
+      if (!FlagJsonCodec.TryDeserializeSnapshotDocument(bytes.AsSpan(0, totalRead), out var globalKill, out var definitions))
       {
          return false;
       }
@@ -303,8 +336,20 @@ public sealed class JsonFileFlagStore : IObservableFlagStore, IDisposable
          return;
       }
 
-      _ = ReloadFromDiskInternalAsync(
-         FlagMutationContext.By("file-watcher", "Hot-reloaded external JSON file change", "file"),
-         CancellationToken.None);
+      _ = ReloadFromWatcherSafelyAsync();
+   }
+
+   private async Task ReloadFromWatcherSafelyAsync()
+   {
+      try
+      {
+         await ReloadFromDiskInternalAsync(
+            FlagMutationContext.By("file-watcher", "Hot-reloaded external JSON file change", "file"),
+            skipIfMatchingLastSelfWrite: true,
+            CancellationToken.None).ConfigureAwait(false);
+      }
+      catch
+      {
+      }
    }
 }

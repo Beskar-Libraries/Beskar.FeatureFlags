@@ -147,12 +147,28 @@ public static class FlagJsonCodec
 
             if (reader.ValueTextEquals("globalKillSwitch"u8))
             {
-               reader.Read();
-               globalKillSwitchActive = reader.TokenType == JsonTokenType.True;
+               if (!reader.Read())
+               {
+                  definitions.Clear();
+                  return false;
+               }
+
+               if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
+               {
+                  globalKillSwitchActive = reader.TokenType == JsonTokenType.True;
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("flags"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  definitions.Clear();
+                  return false;
+               }
 
                if (reader.TokenType == JsonTokenType.StartArray)
                {
@@ -162,26 +178,34 @@ public static class FlagJsonCodec
                      {
                         var def = ReadDefinition(ref reader);
 
-                        if (def is not null)
+                        if (def is null)
                         {
-                           definitions.Add(def);
+                           definitions.Clear();
+                           return false;
                         }
+
+                        definitions.Add(def);
                      }
                      else
                      {
-                        reader.Skip();
+                        SkipIfContainer(ref reader);
                      }
                   }
                }
                else
                {
-                  reader.Skip();
+                  SkipIfContainer(ref reader);
                }
             }
             else
             {
-               reader.Read();
-               reader.Skip();
+               if (!reader.Read())
+               {
+                  definitions.Clear();
+                  return false;
+               }
+
+               SkipIfContainer(ref reader);
             }
          }
 
@@ -460,11 +484,15 @@ public static class FlagJsonCodec
       writer.WriteEndObject();
    }
 
-   private static FlagDefinition? ReadDefinition(ref Utf8JsonReader reader)
+   private static FlagDefinition? ReadDefinition(ref Utf8JsonReader reader, FlagValueKind? knownValueKind = null)
    {
+      var replayReader = reader;
+
       string? key = null;
       var @namespace = "default";
-      var valueKind = FlagValueKind.Boolean;
+      var valueKind = knownValueKind ?? FlagValueKind.Boolean;
+      var hasExplicitValueKind = knownValueKind.HasValue;
+      var usedShorthandBeforeKind = false;
       var enabled = true;
       var killSwitchActive = false;
       var killSwitchValue = FlagValue.None;
@@ -483,6 +511,7 @@ public static class FlagJsonCodec
       long version = 1;
       var updatedAtUtc = DateTimeOffset.UnixEpoch;
       string? updatedBy = null;
+      var invalid = false;
 
       while (reader.Read())
       {
@@ -498,137 +527,367 @@ public static class FlagJsonCodec
 
          if (reader.ValueTextEquals("key"u8))
          {
-            reader.Read();
+            if (!reader.Read() || reader.TokenType != JsonTokenType.String)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+               continue;
+            }
+
             key = reader.GetString();
          }
          else if (reader.ValueTextEquals("namespace"u8))
          {
-            reader.Read();
-            @namespace = reader.GetString() ?? "default";
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               @namespace = reader.GetString() ?? "default";
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("valueKind"u8))
          {
-            reader.Read();
-            var kindText = reader.GetString();
-
-            if (kindText is not null && FlagValueKindExtensions.TryFastParseCase(kindText, out var parsedKind))
+            if (!reader.Read())
             {
-               valueKind = parsedKind;
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               var kindText = reader.GetString();
+
+               if (kindText is not null && FlagValueKindExtensions.TryFastParseCase(kindText, out var parsedKind))
+               {
+                  valueKind = parsedKind;
+                  hasExplicitValueKind = true;
+               }
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
             }
          }
          else if (reader.ValueTextEquals("enabled"u8))
          {
-            reader.Read();
-            enabled = reader.TokenType == JsonTokenType.True;
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
+            {
+               enabled = reader.TokenType == JsonTokenType.True;
+            }
+            else
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("killSwitchActive"u8))
          {
-            reader.Read();
-            killSwitchActive = reader.TokenType == JsonTokenType.True;
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
+            {
+               killSwitchActive = reader.TokenType == JsonTokenType.True;
+            }
+            else
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("killSwitchValue"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (!hasExplicitValueKind && reader.TokenType is JsonTokenType.Number or JsonTokenType.String)
+            {
+               usedShorthandBeforeKind = true;
+            }
+
             killSwitchValue = ReadFlagValue(ref reader, valueKind);
          }
          else if (reader.ValueTextEquals("offValue"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (!hasExplicitValueKind && reader.TokenType is JsonTokenType.Number or JsonTokenType.String)
+            {
+               usedShorthandBeforeKind = true;
+            }
+
             offValue = ReadFlagValue(ref reader, valueKind);
          }
          else if (reader.ValueTextEquals("fallthroughValue"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (!hasExplicitValueKind && reader.TokenType is JsonTokenType.Number or JsonTokenType.String)
+            {
+               usedShorthandBeforeKind = true;
+            }
+
             fallthroughValue = ReadFlagValue(ref reader, valueKind);
          }
          else if (reader.ValueTextEquals("fallthroughVariantKey"u8))
          {
-            reader.Read();
-            fallthroughVariantKey = reader.GetString();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               fallthroughVariantKey = reader.GetString();
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("fallthroughRolloutBasisPoints"u8))
          {
-            reader.Read();
-
-            if (reader.TokenType == JsonTokenType.Number)
+            if (!reader.Read())
             {
-               fallthroughRollout = reader.GetInt32();
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var parsedRollout))
+            {
+               fallthroughRollout = parsedRollout;
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
             }
          }
          else if (reader.ValueTextEquals("fallthroughVariants"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (!hasExplicitValueKind)
+            {
+               usedShorthandBeforeKind = true;
+            }
+
             fallthroughVariants = ReadVariantList(ref reader, valueKind);
          }
          else if (reader.ValueTextEquals("bucketAttribute"u8))
          {
-            reader.Read();
-            bucketAttribute = reader.GetString() ?? "userId";
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               bucketAttribute = reader.GetString() ?? "userId";
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("bucketingSalt"u8))
          {
-            reader.Read();
-            bucketingSalt = reader.GetString();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               bucketingSalt = reader.GetString();
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("rules"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (!hasExplicitValueKind)
+            {
+               usedShorthandBeforeKind = true;
+            }
+
             rules = ReadRuleList(ref reader, valueKind);
          }
          else if (reader.ValueTextEquals("prerequisites"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
             prerequisites = ReadPrerequisiteList(ref reader);
          }
          else if (reader.ValueTextEquals("schedule"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
             schedule = ReadSchedule(ref reader);
          }
          else if (reader.ValueTextEquals("description"u8))
          {
-            reader.Read();
-            description = reader.GetString();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               description = reader.GetString();
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else if (reader.ValueTextEquals("tags"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
             tags = ReadStringList(ref reader);
          }
          else if (reader.ValueTextEquals("version"u8))
          {
-            reader.Read();
-
-            if (reader.TokenType == JsonTokenType.Number)
+            if (!reader.Read())
             {
-               version = reader.GetInt64();
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var parsedVersion))
+            {
+               version = parsedVersion;
+            }
+            else
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
             }
          }
          else if (reader.ValueTextEquals("updatedAtUtc"u8))
          {
-            reader.Read();
-            var dt = reader.GetString();
-
-            if (dt is not null && DateTimeOffset.TryParse(dt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            if (!reader.Read())
             {
-               updatedAtUtc = parsed;
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               var dt = reader.GetString();
+
+               if (dt is not null && DateTimeOffset.TryParse(dt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+               {
+                  updatedAtUtc = parsed;
+               }
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
             }
          }
          else if (reader.ValueTextEquals("updatedBy"u8))
          {
-            reader.Read();
-            updatedBy = reader.GetString();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               updatedBy = reader.GetString();
+            }
+            else if (reader.TokenType != JsonTokenType.Null)
+            {
+               SkipIfContainer(ref reader);
+               invalid = true;
+            }
          }
          else
          {
-            reader.Read();
-            reader.Skip();
+            if (!reader.Read())
+            {
+               invalid = true;
+               break;
+            }
+
+            SkipIfContainer(ref reader);
          }
       }
 
-      if (string.IsNullOrWhiteSpace(key))
+      if (invalid || string.IsNullOrWhiteSpace(key))
       {
          return null;
+      }
+
+      if (!knownValueKind.HasValue && hasExplicitValueKind && usedShorthandBeforeKind)
+      {
+         return ReadDefinition(ref replayReader, valueKind);
       }
 
       return new FlagDefinition
@@ -683,12 +942,14 @@ public static class FlagJsonCodec
             FlagValueKind.Int64 when reader.TryGetInt64(out var lv) => FlagValue.FromInt64(lv),
             FlagValueKind.Decimal when reader.TryGetDecimal(out var dec) => FlagValue.FromDecimal(dec),
             FlagValueKind.TimeSpan when reader.TryGetInt64(out var ticks) => FlagValue.FromTimeSpan(TimeSpan.FromTicks(ticks)),
-            _ => FlagValue.FromDouble(reader.GetDouble())
+            _ when reader.TryGetDouble(out var dv) => FlagValue.FromDouble(dv),
+            _ => FlagValue.None
          };
       }
 
       if (reader.TokenType != JsonTokenType.StartObject)
       {
+         SkipIfContainer(ref reader);
          return FlagValue.None;
       }
 
@@ -717,17 +978,31 @@ public static class FlagJsonCodec
 
          if (reader.ValueTextEquals("k"u8))
          {
-            reader.Read();
-            var kText = reader.GetString();
-
-            if (kText is not null && FlagValueKindExtensions.TryFastParseCase(kText, out var parsed))
+            if (!reader.Read())
             {
-               kind = parsed;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               var kText = reader.GetString();
+
+               if (kText is not null && FlagValueKindExtensions.TryFastParseCase(kText, out var parsed))
+               {
+                  kind = parsed;
+               }
+            }
+            else
+            {
+               SkipIfContainer(ref reader);
             }
          }
          else if (reader.ValueTextEquals("v"u8))
          {
-            reader.Read();
+            if (!reader.Read())
+            {
+               break;
+            }
 
             switch (reader.TokenType)
             {
@@ -758,22 +1033,34 @@ public static class FlagJsonCodec
                      decimalVal = dec;
                   }
 
-                  hasDouble = true;
-                  doubleVal = reader.GetDouble();
+                  if (reader.TryGetDouble(out var dv))
+                  {
+                     hasDouble = true;
+                     doubleVal = dv;
+                  }
+
+                  break;
+
+               default:
+                  SkipIfContainer(ref reader);
                   break;
             }
          }
          else
          {
-            reader.Read();
-            reader.Skip();
+            if (!reader.Read())
+            {
+               break;
+            }
+
+            SkipIfContainer(ref reader);
          }
       }
 
       return kind switch
       {
          FlagValueKind.Boolean when hasBool => FlagValue.FromBoolean(boolVal),
-         FlagValueKind.Int32 when hasInt64 => FlagValue.FromInt32((int)int64Val),
+         FlagValueKind.Int32 when hasInt64 && int64Val is >= int.MinValue and <= int.MaxValue => FlagValue.FromInt32((int)int64Val),
          FlagValueKind.Int64 when hasInt64 => FlagValue.FromInt64(int64Val),
          FlagValueKind.Double when hasDouble => FlagValue.FromDouble(doubleVal),
          FlagValueKind.Decimal when stringVal is not null && decimal.TryParse(stringVal, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec) => FlagValue.FromDecimal(parsedDec),
@@ -803,6 +1090,7 @@ public static class FlagJsonCodec
 
       if (reader.TokenType != JsonTokenType.StartArray)
       {
+         SkipIfContainer(ref reader);
          return list;
       }
 
@@ -810,7 +1098,7 @@ public static class FlagJsonCodec
       {
          if (reader.TokenType != JsonTokenType.StartObject)
          {
-            reader.Skip();
+            SkipIfContainer(ref reader);
             continue;
          }
 
@@ -827,27 +1115,53 @@ public static class FlagJsonCodec
 
             if (reader.ValueTextEquals("variantKey"u8))
             {
-               reader.Read();
-               variantKey = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  variantKey = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("value"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
                value = ReadFlagValue(ref reader, fallbackKind);
             }
             else if (reader.ValueTextEquals("weightBasisPoints"u8))
             {
-               reader.Read();
-
-               if (reader.TokenType == JsonTokenType.Number)
+               if (!reader.Read())
                {
-                  weight = reader.GetInt32();
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var parsedWeight))
+               {
+                  weight = parsedWeight;
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
                }
             }
             else
             {
-               reader.Read();
-               reader.Skip();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               SkipIfContainer(ref reader);
             }
          }
 
@@ -871,6 +1185,7 @@ public static class FlagJsonCodec
 
       if (reader.TokenType != JsonTokenType.StartArray)
       {
+         SkipIfContainer(ref reader);
          return list;
       }
 
@@ -878,7 +1193,7 @@ public static class FlagJsonCodec
       {
          if (reader.TokenType != JsonTokenType.StartObject)
          {
-            reader.Skip();
+            SkipIfContainer(ref reader);
             continue;
          }
 
@@ -900,52 +1215,119 @@ public static class FlagJsonCodec
 
             if (reader.ValueTextEquals("id"u8))
             {
-               reader.Read();
-               id = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  id = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("description"u8))
             {
-               reader.Read();
-               desc = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  desc = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("conditions"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
                conditions = ReadConditionList(ref reader);
             }
             else if (reader.ValueTextEquals("serveValue"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
                serveValue = ReadFlagValue(ref reader, fallbackKind);
             }
             else if (reader.ValueTextEquals("variantKey"u8))
             {
-               reader.Read();
-               variantKey = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  variantKey = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("rolloutBasisPoints"u8))
             {
-               reader.Read();
-
-               if (reader.TokenType == JsonTokenType.Number)
+               if (!reader.Read())
                {
-                  rolloutBp = reader.GetInt32();
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var parsedBp))
+               {
+                  rolloutBp = parsedBp;
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
                }
             }
             else if (reader.ValueTextEquals("rolloutVariants"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
                rolloutVariants = ReadVariantList(ref reader, fallbackKind);
             }
             else if (reader.ValueTextEquals("bucketAttribute"u8))
             {
-               reader.Read();
-               bucketAttr = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  bucketAttr = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else
             {
-               reader.Read();
-               reader.Skip();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               SkipIfContainer(ref reader);
             }
          }
 
@@ -974,6 +1356,7 @@ public static class FlagJsonCodec
 
       if (reader.TokenType != JsonTokenType.StartArray)
       {
+         SkipIfContainer(ref reader);
          return list;
       }
 
@@ -981,7 +1364,7 @@ public static class FlagJsonCodec
       {
          if (reader.TokenType != JsonTokenType.StartObject)
          {
-            reader.Skip();
+            SkipIfContainer(ref reader);
             continue;
          }
 
@@ -1000,38 +1383,90 @@ public static class FlagJsonCodec
 
             if (reader.ValueTextEquals("attribute"u8))
             {
-               reader.Read();
-               attribute = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  attribute = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("operator"u8))
             {
-               reader.Read();
-               var opText = reader.GetString();
-
-               if (opText is not null && FlagRuleOperatorExtensions.TryFastParseCase(opText, out var parsedOp))
+               if (!reader.Read())
                {
-                  op = parsedOp;
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  var opText = reader.GetString();
+
+                  if (opText is not null && FlagRuleOperatorExtensions.TryFastParseCase(opText, out var parsedOp))
+                  {
+                     op = parsedOp;
+                  }
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
                }
             }
             else if (reader.ValueTextEquals("value"u8))
             {
-               reader.Read();
-               value = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  value = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("values"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
                values = ReadStringList(ref reader);
             }
             else if (reader.ValueTextEquals("caseSensitive"u8))
             {
-               reader.Read();
-               caseSensitive = reader.TokenType == JsonTokenType.True;
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
+               {
+                  caseSensitive = reader.TokenType == JsonTokenType.True;
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else
             {
-               reader.Read();
-               reader.Skip();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               SkipIfContainer(ref reader);
             }
          }
 
@@ -1057,6 +1492,7 @@ public static class FlagJsonCodec
 
       if (reader.TokenType != JsonTokenType.StartArray)
       {
+         SkipIfContainer(ref reader);
          return list;
       }
 
@@ -1064,7 +1500,7 @@ public static class FlagJsonCodec
       {
          if (reader.TokenType != JsonTokenType.StartObject)
          {
-            reader.Skip();
+            SkipIfContainer(ref reader);
             continue;
          }
 
@@ -1080,18 +1516,37 @@ public static class FlagJsonCodec
 
             if (reader.ValueTextEquals("flagKey"u8))
             {
-               reader.Read();
-               flagKey = reader.GetString();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               if (reader.TokenType == JsonTokenType.String)
+               {
+                  flagKey = reader.GetString();
+               }
+               else
+               {
+                  SkipIfContainer(ref reader);
+               }
             }
             else if (reader.ValueTextEquals("expectedValue"u8))
             {
-               reader.Read();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
                expected = ReadFlagValue(ref reader, FlagValueKind.Boolean);
             }
             else
             {
-               reader.Read();
-               reader.Skip();
+               if (!reader.Read())
+               {
+                  break;
+               }
+
+               SkipIfContainer(ref reader);
             }
          }
 
@@ -1112,6 +1567,7 @@ public static class FlagJsonCodec
    {
       if (reader.TokenType != JsonTokenType.StartObject)
       {
+         SkipIfContainer(ref reader);
          return null;
       }
 
@@ -1127,28 +1583,54 @@ public static class FlagJsonCodec
 
          if (reader.ValueTextEquals("startsAtUtc"u8))
          {
-            reader.Read();
-            var text = reader.GetString();
-
-            if (text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            if (!reader.Read())
             {
-               starts = parsed;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               var text = reader.GetString();
+
+               if (text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+               {
+                  starts = parsed;
+               }
+            }
+            else
+            {
+               SkipIfContainer(ref reader);
             }
          }
          else if (reader.ValueTextEquals("endsAtUtc"u8))
          {
-            reader.Read();
-            var text = reader.GetString();
-
-            if (text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            if (!reader.Read())
             {
-               ends = parsed;
+               break;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+               var text = reader.GetString();
+
+               if (text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+               {
+                  ends = parsed;
+               }
+            }
+            else
+            {
+               SkipIfContainer(ref reader);
             }
          }
          else
          {
-            reader.Read();
-            reader.Skip();
+            if (!reader.Read())
+            {
+               break;
+            }
+
+            SkipIfContainer(ref reader);
          }
       }
 
@@ -1161,6 +1643,7 @@ public static class FlagJsonCodec
 
       if (reader.TokenType != JsonTokenType.StartArray)
       {
+         SkipIfContainer(ref reader);
          return list;
       }
 
@@ -1175,8 +1658,20 @@ public static class FlagJsonCodec
                list.Add(value);
             }
          }
+         else
+         {
+            SkipIfContainer(ref reader);
+         }
       }
 
       return list;
+   }
+
+   private static void SkipIfContainer(ref Utf8JsonReader reader)
+   {
+      if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+      {
+         reader.Skip();
+      }
    }
 }

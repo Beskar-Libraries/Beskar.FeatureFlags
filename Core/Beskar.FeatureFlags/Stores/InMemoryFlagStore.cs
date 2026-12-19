@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.ExceptionServices;
 using Beskar.FeatureFlags.Contracts.Enums;
 using Beskar.FeatureFlags.Contracts.Interfaces;
 using Beskar.FeatureFlags.Contracts.Models;
@@ -35,7 +36,13 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
 
       if (observers is not null)
       {
-         _observers.AddRange(observers);
+         foreach (var observer in observers)
+         {
+            if (observer is not null && !_observers.Contains(observer))
+            {
+               _observers.Add(observer);
+            }
+         }
       }
    }
 
@@ -90,11 +97,17 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
+      var (stamped, change) = CommitSet(definition, mutation);
+      await PublishChangeAsync(change, ct).ConfigureAwait(false);
+      return stamped;
+   }
+
+   internal (FlagDefinition Stamped, FlagChangeEvent Change) CommitSet(
+      FlagDefinition definition,
+      FlagMutationContext mutation)
+   {
       ArgumentNullException.ThrowIfNull(definition);
       ArgumentException.ThrowIfNullOrWhiteSpace(definition.Key);
-
-      FlagChangeEvent change;
-      FlagDefinition stamped;
 
       lock (_writeLock)
       {
@@ -104,12 +117,12 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             : Math.Max(1L, definition.Version);
 
          var now = _timeProvider.GetUtcNow();
-         stamped = definition.WithStamp(nextVersion, now, mutation.Actor ?? definition.UpdatedBy);
+         var stamped = definition.WithStamp(nextVersion, now, mutation.Actor ?? definition.UpdatedBy);
          _mutableMap[stamped.Key] = stamped;
 
          PublishSnapshotLocked(now);
 
-         change = new FlagChangeEvent
+         var change = new FlagChangeEvent
          {
             FlagKey = stamped.Key,
             Namespace = stamped.Namespace,
@@ -124,12 +137,9 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             Current = stamped,
             GlobalKillSwitchActive = _globalKillSwitchActive
          };
+
+         return (stamped, change);
       }
-
-      _metrics?.RecordMutation();
-      await NotifyObserversAsync(change, ct).ConfigureAwait(false);
-
-      return stamped;
    }
 
    /// <inheritdoc />
@@ -138,21 +148,34 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(flagKey);
+      var (removed, change) = CommitRemove(flagKey, mutation);
 
-      FlagChangeEvent? change = null;
+      if (!removed || change is null)
+      {
+         return false;
+      }
+
+      await PublishChangeAsync(change, ct).ConfigureAwait(false);
+      return true;
+   }
+
+   internal (bool Removed, FlagChangeEvent? Change) CommitRemove(
+      string flagKey,
+      FlagMutationContext mutation)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(flagKey);
 
       lock (_writeLock)
       {
          if (!_mutableMap.Remove(flagKey, out var previous))
          {
-            return false;
+            return (false, null);
          }
 
          var now = _timeProvider.GetUtcNow();
          PublishSnapshotLocked(now);
 
-         change = new FlagChangeEvent
+         var change = new FlagChangeEvent
          {
             FlagKey = flagKey,
             Namespace = previous.Namespace,
@@ -167,12 +190,9 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             Current = null,
             GlobalKillSwitchActive = _globalKillSwitchActive
          };
+
+         return (true, change);
       }
-
-      _metrics?.RecordMutation();
-      await NotifyObserversAsync(change, ct).ConfigureAwait(false);
-
-      return true;
    }
 
    /// <inheritdoc />
@@ -183,29 +203,43 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(flagKey);
+      var (updated, change) = CommitSetKillSwitch(flagKey, active, killSwitchValue, mutation);
 
-      FlagChangeEvent? change = null;
-      FlagDefinition? updated = null;
+      if (updated is null || change is null)
+      {
+         return null;
+      }
+
+      await PublishChangeAsync(change, ct).ConfigureAwait(false);
+      return updated;
+   }
+
+   internal (FlagDefinition? Updated, FlagChangeEvent? Change) CommitSetKillSwitch(
+      string flagKey,
+      bool active,
+      FlagValue? killSwitchValue,
+      FlagMutationContext mutation)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(flagKey);
 
       lock (_writeLock)
       {
          if (!_mutableMap.TryGetValue(flagKey, out var previous))
          {
-            return null;
+            return (null, null);
          }
 
          var now = _timeProvider.GetUtcNow();
          var nextVersion = previous.Version + 1;
 
-         updated = previous
+         var updated = previous
             .WithKillSwitch(active, killSwitchValue)
             .WithStamp(nextVersion, now, mutation.Actor);
 
          _mutableMap[flagKey] = updated;
          PublishSnapshotLocked(now);
 
-         change = new FlagChangeEvent
+         var change = new FlagChangeEvent
          {
             FlagKey = flagKey,
             Namespace = updated.Namespace,
@@ -220,12 +254,9 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             Current = updated,
             GlobalKillSwitchActive = _globalKillSwitchActive
          };
+
+         return (updated, change);
       }
-
-      _metrics?.RecordMutation();
-      await NotifyObserversAsync(change, ct).ConfigureAwait(false);
-
-      return updated;
    }
 
    /// <inheritdoc />
@@ -234,8 +265,14 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      FlagChangeEvent change;
+      var change = CommitSetGlobalKillSwitch(active, mutation);
+      await PublishChangeAsync(change, ct).ConfigureAwait(false);
+   }
 
+   internal FlagChangeEvent CommitSetGlobalKillSwitch(
+      bool active,
+      FlagMutationContext mutation)
+   {
       lock (_writeLock)
       {
          var now = _timeProvider.GetUtcNow();
@@ -243,7 +280,7 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
 
          PublishSnapshotLocked(now);
 
-         change = new FlagChangeEvent
+         return new FlagChangeEvent
          {
             FlagKey = "*",
             Namespace = "*",
@@ -259,9 +296,6 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             GlobalKillSwitchActive = active
          };
       }
-
-      _metrics?.RecordMutation();
-      await NotifyObserversAsync(change, ct).ConfigureAwait(false);
    }
 
    /// <inheritdoc />
@@ -272,29 +306,43 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      ArgumentException.ThrowIfNullOrWhiteSpace(flagKey);
+      var (updated, change) = CommitSetPercentageRollout(flagKey, percentage, bucketAttribute, mutation);
 
-      FlagChangeEvent? change = null;
-      FlagDefinition? updated = null;
+      if (updated is null || change is null)
+      {
+         return null;
+      }
+
+      await PublishChangeAsync(change, ct).ConfigureAwait(false);
+      return updated;
+   }
+
+   internal (FlagDefinition? Updated, FlagChangeEvent? Change) CommitSetPercentageRollout(
+      string flagKey,
+      double percentage,
+      string? bucketAttribute,
+      FlagMutationContext mutation)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(flagKey);
 
       lock (_writeLock)
       {
          if (!_mutableMap.TryGetValue(flagKey, out var previous))
          {
-            return null;
+            return (null, null);
          }
 
          var now = _timeProvider.GetUtcNow();
          var nextVersion = previous.Version + 1;
 
-         updated = previous
+         var updated = previous
             .WithRolloutPercentage(percentage, bucketAttribute)
             .WithStamp(nextVersion, now, mutation.Actor);
 
          _mutableMap[flagKey] = updated;
          PublishSnapshotLocked(now);
 
-         change = new FlagChangeEvent
+         var change = new FlagChangeEvent
          {
             FlagKey = flagKey,
             Namespace = updated.Namespace,
@@ -309,12 +357,9 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             Current = updated,
             GlobalKillSwitchActive = _globalKillSwitchActive
          };
+
+         return (updated, change);
       }
-
-      _metrics?.RecordMutation();
-      await NotifyObserversAsync(change, ct).ConfigureAwait(false);
-
-      return updated;
    }
 
    /// <inheritdoc />
@@ -324,9 +369,16 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
       FlagMutationContext mutation = default,
       CancellationToken ct = default)
    {
-      ArgumentNullException.ThrowIfNull(definitions);
+      var change = CommitReplaceAll(definitions, globalKillSwitchActive, mutation);
+      await PublishChangeAsync(change, ct).ConfigureAwait(false);
+   }
 
-      FlagChangeEvent change;
+   internal FlagChangeEvent CommitReplaceAll(
+      IEnumerable<FlagDefinition> definitions,
+      bool? globalKillSwitchActive,
+      FlagMutationContext mutation)
+   {
+      ArgumentNullException.ThrowIfNull(definitions);
 
       lock (_writeLock)
       {
@@ -348,7 +400,7 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
 
          PublishSnapshotLocked(now);
 
-         change = new FlagChangeEvent
+         return new FlagChangeEvent
          {
             FlagKey = "*",
             Namespace = "*",
@@ -364,7 +416,10 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
             GlobalKillSwitchActive = _globalKillSwitchActive
          };
       }
+   }
 
+   internal async ValueTask PublishChangeAsync(FlagChangeEvent change, CancellationToken ct)
+   {
       _metrics?.RecordMutation();
       await NotifyObserversAsync(change, ct).ConfigureAwait(false);
    }
@@ -392,9 +447,29 @@ public sealed class InMemoryFlagStore : IObservableFlagStore
          snapshot = [.. _observers];
       }
 
+      List<Exception>? failures = null;
+
       for (var i = 0; i < snapshot.Length; i++)
       {
-         await snapshot[i].OnFlagChangedAsync(change, ct).ConfigureAwait(false);
+         try
+         {
+            await snapshot[i].OnFlagChangedAsync(change, ct).ConfigureAwait(false);
+         }
+         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+         {
+            failures ??= [];
+            failures.Add(ex);
+         }
+      }
+
+      if (failures is not null)
+      {
+         if (failures.Count == 1)
+         {
+            ExceptionDispatchInfo.Capture(failures[0]).Throw();
+         }
+
+         throw new AggregateException("One or more flag change observers failed.", failures);
       }
    }
 }

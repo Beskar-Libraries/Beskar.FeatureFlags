@@ -40,7 +40,7 @@ public static class FlagBuilderExtensions
 
          builder.Services.Replace(ServiceDescriptor.Singleton<IObservableFlagStore>(static sp => sp.GetRequiredService<JsonFileFlagStore>()));
          builder.Services.Replace(ServiceDescriptor.Singleton<IMutableFlagStore>(static sp => sp.GetRequiredService<JsonFileFlagStore>()));
-         builder.Services.Replace(ServiceDescriptor.Singleton<IFlagStore>(static sp => sp.GetRequiredService<IMutableFlagStore>()));
+         builder.Services.Replace(ServiceDescriptor.Singleton<IFlagStore>(FlagServiceCollectionExtensions.ResolveEffectiveFlagStore));
 
          return builder;
       }
@@ -53,13 +53,7 @@ public static class FlagBuilderExtensions
          builder.Services.Replace(ServiceDescriptor.Singleton<EnvironmentVariableFlagStore>(sp =>
             new EnvironmentVariableFlagStore(prefix, sp.GetRequiredService<TimeProvider>())));
 
-         builder.Services.Replace(ServiceDescriptor.Singleton<IFlagStore>(static sp => new CompositeFlagStore(
-            [
-               sp.GetRequiredService<EnvironmentVariableFlagStore>(),
-               sp.GetRequiredService<IMutableFlagStore>()
-            ],
-            sp.GetRequiredService<TimeProvider>(),
-            name: "env+mutable")));
+         builder.Services.Replace(ServiceDescriptor.Singleton<IFlagStore>(FlagServiceCollectionExtensions.ResolveEffectiveFlagStore));
 
          return builder;
       }

@@ -14,6 +14,9 @@ namespace Beskar.FeatureFlags.DependencyInjection;
 /// </summary>
 public static class FlagServiceCollectionExtensions
 {
+   private static readonly Func<IServiceProvider, object> HubObserverFactory =
+      static sp => sp.GetRequiredService<FlagChangeHub>();
+
    extension(IServiceCollection services)
    {
       /// <summary>Registers <c>Beskar.FeatureFlags</c> core services and returns a fluent <see cref="IFlagBuilder"/>.</summary>
@@ -34,7 +37,23 @@ public static class FlagServiceCollectionExtensions
 
          services.TryAddSingleton<FlagChangeHub>();
          services.TryAddSingleton<IFlagChangeStream>(static sp => sp.GetRequiredService<FlagChangeHub>());
-         services.AddSingleton<IFlagChangeObserver>(static sp => sp.GetRequiredService<FlagChangeHub>());
+
+         var hasHubObserver = false;
+
+         for (var i = 0; i < services.Count; i++)
+         {
+            if (services[i].ServiceType == typeof(IFlagChangeObserver)
+               && ReferenceEquals(services[i].ImplementationFactory, HubObserverFactory))
+            {
+               hasHubObserver = true;
+               break;
+            }
+         }
+
+         if (!hasHubObserver)
+         {
+            services.Add(new ServiceDescriptor(typeof(IFlagChangeObserver), HubObserverFactory, ServiceLifetime.Singleton));
+         }
 
          services.TryAddSingleton<IFlagBucketer>(sp =>
          {
@@ -51,7 +70,7 @@ public static class FlagServiceCollectionExtensions
 
          services.TryAddSingleton<IObservableFlagStore>(static sp => sp.GetRequiredService<InMemoryFlagStore>());
          services.TryAddSingleton<IMutableFlagStore>(static sp => sp.GetRequiredService<InMemoryFlagStore>());
-         services.TryAddSingleton<IFlagStore>(static sp => sp.GetRequiredService<IMutableFlagStore>());
+         services.TryAddSingleton<IFlagStore>(ResolveEffectiveFlagStore);
 
          services.TryAddSingleton<IFlagEvaluator>(static sp => new FlagEvaluator(
             sp.GetRequiredService<IFlagStore>(),
@@ -62,5 +81,15 @@ public static class FlagServiceCollectionExtensions
 
          return new FlagBuilder(services);
       }
+   }
+
+   internal static IFlagStore ResolveEffectiveFlagStore(IServiceProvider sp)
+   {
+      var mutable = sp.GetRequiredService<IMutableFlagStore>();
+      var envStore = sp.GetService<EnvironmentVariableFlagStore>();
+
+      return envStore is not null
+         ? new CompositeFlagStore([envStore, mutable], sp.GetRequiredService<TimeProvider>(), name: "env+mutable")
+         : mutable;
    }
 }
