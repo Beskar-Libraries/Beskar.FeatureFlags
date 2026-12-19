@@ -91,11 +91,23 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
    {
       if (_spec.HasEvaluatorConstructor)
       {
+         if (!_spec.HasEvaluatorField && !string.IsNullOrEmpty(_spec.PrimaryConstructorEvaluatorParameterName))
+         {
+            var paramName = _spec.PrimaryConstructorEvaluatorParameterName!;
+            writer.WriteLineInterpolated(
+               $"private readonly IFlagEvaluator _evaluator = {paramName} ?? throw new ArgumentNullException(nameof({paramName}));");
+            writer.WriteLine();
+         }
+
          return;
       }
 
-      writer.WriteLine("private readonly IFlagEvaluator _evaluator;");
-      writer.WriteLine();
+      if (!_spec.HasEvaluatorField)
+      {
+         writer.WriteLine("private readonly IFlagEvaluator _evaluator;");
+         writer.WriteLine();
+      }
+
       writer.WriteLineInterpolated($"public {_spec.TypeName}(IFlagEvaluator evaluator)");
       writer.OpenBody();
       writer.WriteLine("ArgumentNullException.ThrowIfNull(evaluator);");
@@ -351,6 +363,15 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
       writer.WriteLine("var value = result.Value;");
       writer.WriteLine();
 
+      if (typeKeyword == "double")
+      {
+         writer.WriteLine("if (!double.IsFinite(value))");
+         writer.OpenBody();
+         writer.WriteLineInterpolated($"value = Defaults.{member.MethodName};");
+         writer.CloseBody();
+         writer.WriteLine();
+      }
+
       if (member.HasMinValue)
       {
          var minLiteral = FormatBoundLiteral(member.MinValue, typeKeyword);
@@ -468,12 +489,17 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
       {
          var entry = enumMembers[i];
 
-         if (!seenNumbers.Add(entry.NumericValue))
+         if (entry.IsUnsigned && entry.UnsignedValue > (ulong)long.MaxValue)
          {
             continue;
          }
 
-         writer.WriteLineInterpolated($"case {entry.NumericValue.ToString(CultureInfo.InvariantCulture)}L:");
+         if (!seenNumbers.Add(entry.SignedValue))
+         {
+            continue;
+         }
+
+         writer.WriteLineInterpolated($"case {entry.SignedValue.ToString(CultureInfo.InvariantCulture)}L:");
          writer.UpIndent();
          writer.WriteLineInterpolated($"parsed = {member.ReturnTypeFullName}.{entry.Name};");
          writer.WriteLine("return true;");
@@ -540,12 +566,16 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
          writer.CloseBody();
          writer.WriteLine();
 
+         var killSwitchValueExpr = member.ValueTypeKind == FlagValueTypeKind.Boolean && !member.IsLiveConfig
+            ? "FlagValue.False"
+            : member.DefaultFlagValueExpression;
+
          writer.WriteLineInterpolated(
             $"public static ValueTask<FlagDefinition?> Kill{member.MethodName}Async(IMutableFlagStore store, bool active = true, FlagMutationContext mutation = default, CancellationToken ct = default)");
          writer.OpenBody();
          writer.WriteLine("ArgumentNullException.ThrowIfNull(store);");
          writer.WriteLineInterpolated(
-            $"return store.SetKillSwitchAsync(Keys.{member.MethodName}, active, {member.DefaultFlagValueExpression}, mutation, ct);");
+            $"return store.SetKillSwitchAsync(Keys.{member.MethodName}, active, {killSwitchValueExpr}, mutation, ct);");
          writer.CloseBody();
          writer.WriteLine();
 
@@ -621,13 +651,13 @@ internal sealed class FlagSetRenderer(SourceProductionContext context, FlagSetSp
       sb.Append(varName);
       sb.Append(" switch { ");
 
-      var seenValues = new HashSet<long>();
+      var seenValues = new HashSet<ulong>();
 
       for (var i = 0; i < enumMembers.Length; i++)
       {
          var entry = enumMembers[i];
 
-         if (!seenValues.Add(entry.NumericValue))
+         if (!seenValues.Add(entry.UnsignedValue))
          {
             continue;
          }

@@ -167,6 +167,60 @@ public sealed class FlagsGeneratorEdgeCaseTests
       await Assert.That(diagnostics.Count(static d => d.Id == "BF0005")).IsEqualTo(5);
    }
 
+   [Test]
+   public async Task PrimaryConstructorFlagSetAndUnsignedMaxEnumWorkAtRuntime()
+   {
+      var store = new InMemoryFlagStore();
+      var evaluator = new FlagEvaluator(store);
+      var flags = PrimaryConstructorFlagSet.Create(evaluator);
+
+      await PrimaryConstructorFlagSet.Catalog.SeedMissingDefaultsAsync(store);
+
+      await Assert.That(flags.IsEnabledByDefault()).IsTrue();
+      await Assert.That(flags.Mask()).IsEqualTo(UnsignedFlagEnum.All);
+
+      await PrimaryConstructorFlagSet.Ops.SetMaskAsync(store, UnsignedFlagEnum.HighBit);
+      await Assert.That(flags.Mask()).IsEqualTo(UnsignedFlagEnum.HighBit);
+
+      await PrimaryConstructorFlagSet.Ops.KillIsEnabledByDefaultAsync(store, active: true);
+      await Assert.That(flags.IsEnabledByDefault()).IsFalse();
+   }
+
+   [Test]
+   public async Task ReportsDiagnosticsForNonFiniteDefaultsAndOutOfRangeBounds()
+   {
+      var source = """
+         using System;
+         using Beskar.FeatureFlags.Contracts.Attributes;
+
+         namespace Demo;
+
+         [FlagSet]
+         public sealed partial class NonFiniteFlags
+         {
+            [LiveConfig("inf-default", DefaultValue = double.PositiveInfinity)]
+            public partial double InfDefault();
+
+            [LiveConfig("nan-default", DefaultValue = double.NaN)]
+            public partial double NanDefault();
+
+            [LiveConfig("inf-bound", DefaultValue = 1.0, MaxValue = double.PositiveInfinity)]
+            public partial double InfBound();
+
+            [LiveConfig("huge-dec-bound", DefaultValue = 1, MaxValue = 1e50)]
+            public partial decimal HugeDecimalBound();
+
+            [LiveConfig("huge-ts-bound", DefaultValue = 100, MaxValue = 1e20)]
+            public partial TimeSpan HugeTimeSpanBound();
+         }
+         """;
+
+      var diagnostics = RunGenerator(source);
+
+      await Assert.That(diagnostics.Count(static d => d.Id == "BF0005")).IsEqualTo(2);
+      await Assert.That(diagnostics.Count(static d => d.Id == "BF0007")).IsEqualTo(3);
+   }
+
    private static IReadOnlyList<Diagnostic> RunGenerator(string source)
    {
       var syntaxTree = CSharpSyntaxTree.ParseText(source);

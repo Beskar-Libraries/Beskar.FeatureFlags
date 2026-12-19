@@ -12,4 +12,6 @@ internal readonly record struct FlagSetSpec(
    string HintName,
    string FlagNamespace,
    bool HasEvaluatorConstructor,
+   bool HasEvaluatorField,
+   string? PrimaryConstructorEvaluatorParameterName,
    SequenceArray<FlagMemberSpec> Members);

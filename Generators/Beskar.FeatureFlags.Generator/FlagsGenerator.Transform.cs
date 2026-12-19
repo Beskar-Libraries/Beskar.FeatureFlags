@@ -146,14 +146,16 @@ public sealed partial class FlagsGenerator
          var hasMinValue = isLiveConfig && TryGetNamedDouble(attr, "MinValue", out minValue);
          var hasMaxValue = isLiveConfig && TryGetNamedDouble(attr, "MaxValue", out maxValue);
 
-         if (hasMinValue && hasMaxValue && minValue > maxValue)
+         if ((hasMinValue && !IsValidBoundForType(valueTypeKind, minValue))
+            || (hasMaxValue && !IsValidBoundForType(valueTypeKind, maxValue))
+            || (hasMinValue && hasMaxValue && minValue > maxValue))
          {
             diagnostics.Add(
                InvalidBoundsRule.Id,
                memberLocation,
                method.Name,
-               minValue.ToString("R", CultureInfo.InvariantCulture),
-               maxValue.ToString("R", CultureInfo.InvariantCulture));
+               hasMinValue ? minValue.ToString("R", CultureInfo.InvariantCulture) : "unset",
+               hasMaxValue ? maxValue.ToString("R", CultureInfo.InvariantCulture) : "unset");
 
             continue;
          }
@@ -205,6 +207,8 @@ public sealed partial class FlagsGenerator
       var typeKeyword = ResolveTypeKeyword(typeSyntax);
       var modifiers = ResolveExtraModifiers(typeSyntax);
       var hasEvaluatorCtor = HasExistingEvaluatorConstructor(typeSymbol);
+      var hasEvaluatorField = HasExistingEvaluatorField(typeSymbol);
+      var primaryCtorParam = FindPrimaryConstructorEvaluatorParameterName(typeSyntax, typeSymbol);
 
       var spec = new FlagSetSpec(
          Namespace: ns,
@@ -216,6 +220,8 @@ public sealed partial class FlagsGenerator
          HintName: hintName,
          FlagNamespace: flagNamespace,
          HasEvaluatorConstructor: hasEvaluatorCtor,
+         HasEvaluatorField: hasEvaluatorField,
+         PrimaryConstructorEvaluatorParameterName: primaryCtorParam,
          Members: new SequenceArray<FlagMemberSpec>(members.ToArray()));
 
       return diagnostics.Build(spec);
@@ -381,8 +387,8 @@ public sealed partial class FlagsGenerator
                if (fields[i] is IFieldSymbol { IsConst: true, HasConstantValue: true } field
                   && field.ConstantValue is not null)
                {
-                  var numeric = Convert.ToInt64(field.ConstantValue, CultureInfo.InvariantCulture);
-                  list.Add(new EnumMemberSpec(field.Name, numeric));
+                  ExtractEnumConstant(field.ConstantValue, out var signedValue, out var unsignedValue, out var isUnsigned);
+                  list.Add(new EnumMemberSpec(field.Name, signedValue, unsignedValue, isUnsigned));
                }
             }
 
@@ -489,7 +495,7 @@ public sealed partial class FlagsGenerator
                return true;
             }
 
-            if (constant.Value is double dv)
+            if (constant.Value is double dv && !double.IsNaN(dv) && !double.IsInfinity(dv))
             {
                var formatted = FormatDoubleLiteral(dv);
                defaultLiteral = formatted;
@@ -634,7 +640,9 @@ public sealed partial class FlagsGenerator
                return true;
             }
 
-            if (constant.Value is long msLong)
+            if (constant.Value is long msLong
+               && msLong >= (long)TimeSpan.MinValue.TotalMilliseconds
+               && msLong <= (long)TimeSpan.MaxValue.TotalMilliseconds)
             {
                var ticks = TimeSpan.FromMilliseconds(msLong).Ticks.ToString(CultureInfo.InvariantCulture) + "L";
                defaultLiteral = $"TimeSpan.FromTicks({ticks})";
@@ -674,7 +682,7 @@ public sealed partial class FlagsGenerator
 
             if (!hasExplicit)
             {
-               var first = FindEnumMemberName(enumMembers, 0);
+               var first = FindEnumMemberName(enumMembers, 0L, 0UL, isUnsigned: false);
                defaultLiteral = first is not null ? $"{typeName}.{first}" : $"({typeName})0";
                defaultFlagValueExpr = first is not null
                   ? $"FlagValue.FromString({EscapeStringLiteral(first)})"
@@ -686,16 +694,18 @@ public sealed partial class FlagsGenerator
             if (constant.Type is not null
                && SymbolEqualityComparer.Default.Equals(constant.Type, returnType))
             {
-               var numeric = Convert.ToInt64(constant.Value, CultureInfo.InvariantCulture);
-               var memberName = FindEnumMemberName(enumMembers, numeric);
+               ExtractEnumConstant(constant.Value!, out var signedValue, out var unsignedValue, out var isUnsigned);
+               var memberName = FindEnumMemberName(enumMembers, signedValue, unsignedValue, isUnsigned);
 
                defaultLiteral = memberName is not null
                   ? $"{typeName}.{memberName}"
-                  : $"({typeName}){numeric.ToString(CultureInfo.InvariantCulture)}";
+                  : isUnsigned
+                     ? $"({typeName}){unsignedValue.ToString(CultureInfo.InvariantCulture)}UL"
+                     : $"({typeName}){signedValue.ToString(CultureInfo.InvariantCulture)}";
 
                defaultFlagValueExpr = memberName is not null
                   ? $"FlagValue.FromString({EscapeStringLiteral(memberName)})"
-                  : $"FlagValue.FromInt64({numeric.ToString(CultureInfo.InvariantCulture)}L)";
+                  : $"FlagValue.FromInt64({signedValue.ToString(CultureInfo.InvariantCulture)}L)";
 
                return true;
             }
@@ -709,13 +719,67 @@ public sealed partial class FlagsGenerator
       return false;
    }
 
-   private static string? FindEnumMemberName(EnumMemberSpec[] members, long numeric)
+   private static void ExtractEnumConstant(
+      object constantValue,
+      out long signedValue,
+      out ulong unsignedValue,
+      out bool isUnsigned)
+   {
+      if (constantValue is ulong uv)
+      {
+         isUnsigned = true;
+         unsignedValue = uv;
+         signedValue = unchecked((long)uv);
+         return;
+      }
+
+      isUnsigned = false;
+      signedValue = Convert.ToInt64(constantValue, CultureInfo.InvariantCulture);
+      unsignedValue = unchecked((ulong)signedValue);
+   }
+
+   private static bool IsValidBoundForType(FlagValueTypeKind kind, double bound)
+   {
+      if (double.IsNaN(bound) || double.IsInfinity(bound))
+      {
+         return false;
+      }
+
+      return kind switch
+      {
+         FlagValueTypeKind.Int32 => bound >= int.MinValue && bound <= int.MaxValue,
+         FlagValueTypeKind.Int64 => bound >= long.MinValue && bound <= long.MaxValue,
+         FlagValueTypeKind.Decimal => decimal.TryParse(
+            bound.ToString("G15", CultureInfo.InvariantCulture),
+            NumberStyles.Float,
+            CultureInfo.InvariantCulture,
+            out _),
+         FlagValueTypeKind.TimeSpan => bound >= TimeSpan.MinValue.TotalMilliseconds
+            && bound <= TimeSpan.MaxValue.TotalMilliseconds,
+         _ => true
+      };
+   }
+
+   private static string? FindEnumMemberName(
+      EnumMemberSpec[] members,
+      long signedValue,
+      ulong unsignedValue,
+      bool isUnsigned)
    {
       for (var i = 0; i < members.Length; i++)
       {
-         if (members[i].NumericValue == numeric)
+         var member = members[i];
+
+         if (isUnsigned || member.IsUnsigned)
          {
-            return members[i].Name;
+            if (member.UnsignedValue == unsignedValue)
+            {
+               return member.Name;
+            }
+         }
+         else if (member.SignedValue == signedValue)
+         {
+            return member.Name;
          }
       }
 
@@ -750,6 +814,18 @@ public sealed partial class FlagsGenerator
                break;
             case '\t':
                sb.Append("\\t");
+               break;
+            case '\0':
+               sb.Append("\\0");
+               break;
+            case '\u0085':
+               sb.Append("\\u0085");
+               break;
+            case '\u2028':
+               sb.Append("\\u2028");
+               break;
+            case '\u2029':
+               sb.Append("\\u2029");
                break;
             default:
                sb.Append(ch);
@@ -795,6 +871,49 @@ public sealed partial class FlagsGenerator
       }
 
       return string.Empty;
+   }
+
+   private static bool HasExistingEvaluatorField(INamedTypeSymbol typeSymbol)
+   {
+      var members = typeSymbol.GetMembers("_evaluator");
+
+      for (var i = 0; i < members.Length; i++)
+      {
+         if (members[i] is IFieldSymbol)
+         {
+            return true;
+         }
+      }
+
+      return false;
+   }
+
+   private static string? FindPrimaryConstructorEvaluatorParameterName(
+      TypeDeclarationSyntax typeSyntax,
+      INamedTypeSymbol typeSymbol)
+   {
+      if (typeSyntax.ParameterList is null || typeSyntax.ParameterList.Parameters.Count != 1)
+      {
+         return null;
+      }
+
+      var paramName = typeSyntax.ParameterList.Parameters[0].Identifier.ValueText;
+      var constructors = typeSymbol.InstanceConstructors;
+
+      for (var i = 0; i < constructors.Length; i++)
+      {
+         var ctor = constructors[i];
+
+         if (ctor.Parameters.Length == 1
+            && string.Equals(ctor.Parameters[0].Name, paramName, StringComparison.Ordinal)
+            && ctor.Parameters[0].Type is INamedTypeSymbol paramType
+            && MatchesMetadataName(paramType, FlagEvaluatorMetadataName))
+         {
+            return paramName;
+         }
+      }
+
+      return null;
    }
 
    private static bool HasExistingEvaluatorConstructor(INamedTypeSymbol typeSymbol)
