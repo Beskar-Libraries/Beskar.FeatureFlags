@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <OutputType>Exe</OutputType>
+      <Optimize>true</Optimize>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags\Beskar.FeatureFlags.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.FeatureFlags.Mqtt\Beskar.FeatureFlags.Mqtt.csproj" />
+      <ProjectReference Include="..\..\Adapters\Beskar.FeatureFlags.Audit\Beskar.FeatureFlags.Audit.csproj" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="BenchmarkDotNet" />
+      <PackageReference Include="Beskar.Audit" />
+      <PackageReference Include="Beskar.Networking.Transports.Memory" />
+   </ItemGroup>
+
+</Project>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+   <PropertyGroup>
+      <OutputType>Exe</OutputType>
+      <Optimize>true</Optimize>
+   </PropertyGroup>
+
+   <ItemGroup>
+      <ProjectReference Include="..\..\Core\Beskar.FeatureFlags\Beskar.FeatureFlags.csproj" />
+      <ProjectReference Include="..\..\Generators\Beskar.FeatureFlags.Generator\Beskar.FeatureFlags.Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+   </ItemGroup>
+
+   <ItemGroup>
+      <PackageReference Include="BenchmarkDotNet" />
+   </ItemGroup>
+
+</Project>
